@@ -56,8 +56,13 @@ TopBar::TopBar (Session& s) : session (s)
     pluginsButton.setTooltip ("Plugin manager: scan, formats, latencies");
     settingsButton.setTooltip ("Audio device, buffer, MIDI and app settings (Cmd+,)");
 
-    for (auto* b : { &prevButton, &nextButton, &storeButton, &newButton, &openButton, &saveButton, &pluginsButton, &settingsButton, &layoutButton, &themeButton, &viewButton })
+    for (auto* b : { &prevButton, &nextButton, &storeButton, &newButton, &openButton, &saveButton, &pluginsButton, &settingsButton, &layoutButton, &themeButton, &viewButton, &liveButton })
         addAndMakeVisible (*b);
+
+    liveButton.setTooltip ("LIVE mode: opening a plugin from a rack shows it in the Rack window (one rack: input, plugins, editor, output, Touch & Slide). Cmd+Shift+L; Rack window: Cmd+Shift+R");
+    liveButton.setColour (juce::TextButton::buttonOnColourId, theme::accent);
+    liveButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+    liveButton.onClick = [this] { if (onLiveClicked) onLiveClicked(); };
 
     viewButton.setButtonText (juce::String::fromUTF8 ("VIEW \xe2\x96\xbe"));
     viewButton.setTooltip ("What the racks show (Pro Tools style): I/O, input, inserts, sends (which buses), info. Saved with the session.");
@@ -509,7 +514,7 @@ void TopBar::collectMidiTargets (std::vector<MidiTargetHit>& hits)
 juce::String TopBar::itemKey (int i)
 {
     static const char* k[numItems] = { "session", "snapshots", "mute", "automix", "groups", "tempoWindow", "midi", "tempos",
-                                       "dsp", "device", "pluginsSettings", "view", "layoutTheme" };
+                                       "dsp", "device", "pluginsSettings", "view", "layoutTheme", "live" };
     return k[juce::jlimit (0, numItems - 1, i)];
 }
 
@@ -517,7 +522,8 @@ juce::String TopBar::itemName (int i)
 {
     static const char* n[numItems] = { "Session (name, New / Open / Save)", "Snapshots", "Mute all", "Automixer (on / meters)",
                                        "Edit groups", "Tempo window", "MIDI (map / window)", "Tap tempos",
-                                       "DSP load and dropouts", "Audio device", "Plugins / Settings", "Rack view", "Layout / theme" };
+                                       "DSP load and dropouts", "Audio device", "Plugins / Settings", "Rack view", "Layout / theme",
+                                       "Live mode (Rack window)" };
     return n[juce::jlimit (0, numItems - 1, i)];
 }
 
@@ -543,7 +549,7 @@ static int sectionOf (int i)
         case TopBar::itSnapshots: return 1;
         case TopBar::itTempos:    return 3;
         case TopBar::itDsp: case TopBar::itDevice: case TopBar::itPluginsSettings: return 4;
-        case TopBar::itView: case TopBar::itLayoutTheme: return 5;
+        case TopBar::itView: case TopBar::itLayoutTheme: case TopBar::itLive: return 5;
         default:                  return 2;   // live: mute, automixer, groups, tempo, MIDI
     }
 }
@@ -557,6 +563,11 @@ juce::String TopBar::defaultLayoutString()
     for (int i = 0; i < numItems; ++i)
         keys.add (itemKey (i));
     return keys.joinIntoString (",");
+}
+
+void TopBar::setLiveView (bool on)
+{
+    liveButton.setToggleState (on, juce::dontSendNotification);
 }
 
 void TopBar::setLayoutString (const juce::String& layout)
@@ -662,6 +673,7 @@ std::vector<juce::Component*> TopBar::componentsOf (int item)
         }
         case itPluginsSettings: return { &pluginsButton, &settingsButton };
         case itView:            return { &viewButton };
+        case itLive:            return { &liveButton };
         case itLayoutTheme:     return { &layoutButton, &themeButton };
         default:                return {};
     }
@@ -734,6 +746,7 @@ void TopBar::resized()
             case itDevice:          b.w = 80; b.floor = 56; b.maxExtra = 100000; deviceBlock = &b; break;
             case itPluginsSettings: b.w = 80; break;
             case itView:            b.w = 62; break;
+            case itLive:            b.w = 62; break;
             case itLayoutTheme:     b.w = 80; break;
             default: break;
         }
@@ -907,6 +920,7 @@ void TopBar::resized()
                 case itDevice:          deviceArea = ia.withSizeKeepingCentre (ia.getWidth(), 36); break;
                 case itPluginsSettings: stacked (ia, pluginsButton, settingsButton); break;
                 case itView:            viewButton.setBounds (ia.reduced (0, 6)); break;
+                case itLive:            liveButton.setBounds (ia.reduced (0, 6)); break;
                 case itLayoutTheme:     stacked (ia, layoutButton, themeButton); break;
                 default: break;
             }

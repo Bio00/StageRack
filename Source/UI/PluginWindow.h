@@ -23,6 +23,16 @@ public:
     static void replace (juce::AudioPluginInstance* oldOne, juce::AudioPluginInstance* newOne);
     static void closeAll();
 
+    /** Closes the floating window of p only (the mini-view picture stays): the Rack window embeds
+        the editor instead (a plugin has one editor at a time). */
+    static void closeWindowFor (const juce::AudioPluginInstance*);
+    static bool isOpenFor (const juce::AudioPluginInstance*);
+
+    /** Called before a window takes the editor of a plugin, before a plugin is deleted or replaced
+        (its argument), and with nullptr before all plugins go (new session): whoever embeds an
+        editor elsewhere (the Rack window) must give it back right then. */
+    static inline std::function<void (const juce::AudioPluginInstance*)> onEditorNeeded;
+
 private:
     void timerCallback() override;       // refreshes the slot thumbnail while the window is open
     void captureThumbnail();

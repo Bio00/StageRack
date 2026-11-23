@@ -4,6 +4,7 @@
 #include "SceneListComponent.h"
 #include "RackComponent.h"
 #include "PluginWindow.h"
+#include "RackWindow.h"
 #include "PluginManagerWindow.h"
 #include "AutomixerWindow.h"
 #include "TempoWindow.h"
@@ -137,6 +138,7 @@ MainComponent::MainComponent()
     topBar->onToggleTheme = [this] { toggleLightTheme(); };
     topBar->deviceStatus = [this] { return deviceGuard != nullptr ? deviceGuard->getStatus() : juce::String(); };
     topBar->onDeviceClicked = [this] { openSettings (0); };   // the device info: audio device settings
+    topBar->onLiveClicked = [this] { setLiveMode (! liveModeOn); };
     topBar->setLayoutString (settings.getValue ("topBarLayout", TopBar::defaultLayoutString()));
     topBar->onLayoutChanged = [this] (const juce::String& l) { pluginManager.getSettings().setValue ("topBarLayout", l); };
     addAndMakeVisible (*topBar);
@@ -159,6 +161,16 @@ MainComponent::MainComponent()
     addRackButton.onClick = [this] { session->addRack(); };
     addRackButton.onRightClick = [this] { showAddRacksMenu(); };
     rackContainer.addAndMakeVisible (addRackButton);
+
+    RackWindow::openRequest = [this] (int rackId, int slot) { openRackWindow (rackId, slot); };
+    rackView = std::make_unique<RackView> (*session, *edit, pluginManager.getSettings());
+    rackView->onOverview = [this] { showOverview(); };
+    rackView->onNeedsSpace = [this] (int dx, int dy)
+    {
+        if (secondScreen && rackWindow != nullptr && rackWindow->isVisible())
+            rackWindow->grow (dx, dy);
+    };
+    addChildComponent (*rackView);
 
     midiOverlay = std::make_unique<MidiMapOverlay> (*this, *session, *midi);
     midiOverlay->onOpenWindow = [this] { openMidiWindow(); };
@@ -567,6 +579,9 @@ void MainComponent::commonConstructorTail()
 
     setVerticalLayout (settings.getBoolValue ("verticalLayout", false));
     setScenesCollapsed (settings.getBoolValue ("scenesCollapsed", false));
+    setLiveMode (settings.getBoolValue ("liveMode", false));
+    secondScreen = settings.getBoolValue ("secondScreen", true);
+    LiveOverview::stripsPerLayer = settings.getIntValue ("overviewStrips", 8);
     setWantsKeyboardFocus (true);
     setSize (1440, 820);
     startTimerHz (30);
@@ -659,6 +674,9 @@ void MainComponent::prepareToQuit()
     juce::MenuBarModel::setMacMainMenu (nullptr);
    #endif
     updater = nullptr;
+    RackWindow::openRequest = nullptr;
+    rackWindow = nullptr;
+    rackView = nullptr;     // gives its embedded plugin editor back before the plugins go
     ChangelogWindow::closeAll();
     PluginWindow::closeAll();
     pluginWindow = nullptr;
@@ -707,6 +725,19 @@ void MainComponent::resized()
 {
     auto r = getLocalBounds();
     topBar->setBounds (r.removeFromTop (TopBar::preferredHeight));
+
+    if (rackPageShown && rackView != nullptr)
+    {
+        sceneList->setVisible (false);
+        scenesToggle.setVisible (false);
+        rackViewport.setVisible (false);
+        rackView->setBounds (r);
+        coreAudioWaitLabel.setBounds (r.removeFromTop (120));
+        if (midiOverlay != nullptr) midiOverlay->setBounds (getLocalBounds());
+        return;
+    }
+
+    rackViewport.setVisible (true);
 
     const bool snapshots = features::has (features::snapshots);
     sceneList->setVisible (snapshots && ! scenesCollapsed);
@@ -759,6 +790,122 @@ void MainComponent::setLightTheme (bool light)
         c->sendLookAndFeelChange();
         c->repaint();
     }
+}
+
+void MainComponent::setLiveMode (bool on)
+{
+    liveModeOn = on;
+    RackWindow::liveMode = on;
+    pluginManager.getSettings().setValue ("liveMode", on);
+    topBar->setLiveView (on);
+    commands.commandStatusChanged();
+}
+
+void MainComponent::openRackWindow (int rackId, int slot)
+{
+    auto& engine = session->getEngine();
+    if (engine.getNumRacks() == 0 || rackView == nullptr)
+        return;
+
+    if (rackId < 0)
+    {
+        rackId = engine.getRack (0).getId();
+        for (int i = 0; i < engine.getNumRacks(); ++i)
+            if (edit->isRackSelected (engine.getRack (i).getId()))
+            {
+                rackId = engine.getRack (i).getId();
+                break;
+            }
+    }
+
+    rackView->showRack (rackId, slot);
+
+    if (! secondScreen)
+        showRackPage (true);
+    else
+    {
+        if (rackWindow == nullptr)
+        {
+            rackWindow = std::make_unique<RackWindow> (*rackView, pluginManager.getSettings());
+            rackWindow->onClosed = [this] { commands.commandStatusChanged(); };
+        }
+        rackWindow->showOverview (false);
+        rackWindow->present();
+    }
+
+    rackView->update();
+    commands.commandStatusChanged();
+}
+
+bool MainComponent::isRackViewShown() const
+{
+    return rackPageShown || (rackWindow != nullptr && rackWindow->isVisible());
+}
+
+/** OVERVIEW: on the second screen its own Overview page; otherwise back to the racks here. */
+void MainComponent::showOverview()
+{
+    if (secondScreen && rackWindow != nullptr && rackWindow->isVisible())
+    {
+        rackWindow->showOverview (true);
+        commands.commandStatusChanged();
+        return;
+    }
+
+    if (rackPageShown)
+        showRackPage (false);
+
+    if (rackWindow != nullptr && rackWindow->isVisible())
+        rackWindow->closeButtonPressed();
+
+    if (auto* top = getTopLevelComponent())
+        top->toFront (true);
+    commands.commandStatusChanged();
+}
+
+void MainComponent::showRackPage (bool show)
+{
+    if (rackView == nullptr)
+        return;
+
+    if (show)
+    {
+        if (rackWindow != nullptr)
+        {
+            rackWindow->detachView();
+            rackWindow->setVisible (false);
+        }
+        if (rackView->getParentComponent() != this)
+            addChildComponent (*rackView);
+    }
+    else
+        rackView->releaseEditor();
+
+    rackPageShown = show;
+    rackView->setVisible (show);
+    resized();
+    if (show) rackView->toFront (false);
+    commands.commandStatusChanged();
+}
+
+/** Where the Live view opens: its own window, for a second screen (default), or here, instead of the racks. */
+void MainComponent::setSecondScreen (bool on)
+{
+    const bool wasShown = isRackViewShown();
+    const auto rackId = rackView != nullptr ? rackView->selectedRack : -1;
+    const auto slot = rackView != nullptr ? rackView->selectedSlot : -1;
+
+    if (rackPageShown)
+        showRackPage (false);
+    if (rackWindow != nullptr && rackWindow->isVisible())
+        rackWindow->closeButtonPressed();
+
+    secondScreen = on;
+    pluginManager.getSettings().setValue ("secondScreen", on);
+
+    if (wasShown)
+        openRackWindow (rackId, slot);
+    commands.commandStatusChanged();
 }
 
 void MainComponent::setVerticalLayout (bool v)
@@ -1003,6 +1150,11 @@ void MainComponent::timerCallback()
         if (rc->isShowing())
             rc->updateMeters();
 
+    if (rackWindow != nullptr && rackWindow->isVisible())
+        rackWindow->update();
+    else if (rackView != nullptr && rackView->isShowing())
+        rackView->update();
+
     // MIDI bank ring on the racks: redraw when the bank moves or bank mappings come / go
     const int bankMappings = midi->hasBankMappings() ? 1 : 0;
     if (midi->getBankOffset() != shownBankOffset || bankMappings != shownBankMappings)
@@ -1065,6 +1217,8 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     if (key == juce::KeyPress ('g', cmd | shift, 0)) { commands.invokeDirectly (cmd::editGroupsOn, false); return true; }   // perform() checks the feature
     if (key == juce::KeyPress ('b', cmd | shift, 0)) { commands.invokeDirectly (cmd::addBus, false); return true; }
     if (key == juce::KeyPress ('g', cmd, 0))         { commands.invokeDirectly (cmd::groupFolder, false); return true; }
+    if (key == juce::KeyPress ('l', cmd | shift, 0)) { setLiveMode (! liveModeOn); return true; }
+    if (key == juce::KeyPress ('r', cmd | shift, 0)) { commands.invokeDirectly (cmd::rackWindow, false); return true; }
     if (key == juce::KeyPress ('c', cmd, 0)) { edit->copy(); return true; }
     if (key == juce::KeyPress ('v', cmd, 0)) { edit->paste(); return true; }
     if (key == juce::KeyPress ('d', cmd, 0)) { edit->duplicate(); return true; }
@@ -1307,7 +1461,7 @@ juce::PopupMenu MainComponent::AppMenu::getMenuForIndex (int, const juce::String
         case 4:  return owner.commandItems ({ cmd::masterMute, cmd::automixOnOff, cmd::tapMaster, cmd::addTempo, 0, cmd::audioSettings, cmd::pluginManager });
         case 5:
         {
-            auto m = owner.commandItems ({ cmd::toggleLayout, cmd::toggleScenes, cmd::automixerWindow, cmd::tempoWindow, 0,
+            auto m = owner.commandItems ({ cmd::liveView, cmd::rackWindow, cmd::secondScreen, 0, cmd::toggleLayout, cmd::toggleScenes, cmd::automixerWindow, cmd::tempoWindow, 0,
                                            cmd::midiMap, cmd::midiWindow, 0, cmd::lightTheme, cmd::tintRacks, cmd::sendKnobs });
             m.addSeparator();
             m.addSubMenu ("Rack View", rackViewMenu (*owner.session));
@@ -1379,6 +1533,10 @@ void MainComponent::getCommandInfo (juce::CommandID id, juce::ApplicationCommand
         case cmd::midiWindow:          set ("MIDI Window...", "View", 'm', c | a); break;
         case cmd::tintRacks:           set ("Tinted Racks", "View"); info.setTicked (theme::tintRacks); break;
         case cmd::sendKnobs:           set ("Sends as Knobs", "View"); info.setTicked (SendsPanel::knobStyle); break;
+        case cmd::liveView:            set ("Live Mode (Plugins in the Rack Window)", "View", 'l', c | s); info.setTicked (liveModeOn); break;
+        case cmd::rackWindow:          set ("Live Rack View", "View", 'r', c | s); info.setActive (engine.getNumRacks() > 0);
+                                       info.setTicked (isRackViewShown()); break;
+        case cmd::secondScreen:        set ("Second Screen (Live View in Its Own Window)", "View"); info.setTicked (secondScreen); break;
         case cmd::editGroupsOn:
         {
             bool anyUsed = false, anyOn = false;
@@ -1443,6 +1601,12 @@ bool MainComponent::perform (const InvocationInfo& info)
         case cmd::audioSettings:       openSettings(); break;
         case cmd::pluginManager:       openPluginManager(); break;
         case cmd::toggleLayout:        setVerticalLayout (! verticalLayout); break;
+        case cmd::liveView:            setLiveMode (! liveModeOn); break;
+        case cmd::secondScreen:        setSecondScreen (! secondScreen); break;
+        case cmd::rackWindow:
+            if (isRackViewShown()) showOverview();
+            else openRackWindow();
+            break;
         case cmd::toggleScenes:        setScenesCollapsed (! scenesCollapsed); break;
         case cmd::automixerWindow:     openAutomixer(); break;
         case cmd::tempoWindow:         openTempo(); break;

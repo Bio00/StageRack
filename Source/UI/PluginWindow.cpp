@@ -72,12 +72,14 @@ void PluginWindow::show (juce::AudioPluginInstance& p, const juce::String& title
 
     // an invisible editor may exist for a pending mini-view capture: a plugin has one editor at a time
     PluginThumbnails::get().cancelOffscreen (&p);
+    if (onEditorNeeded) onEditorNeeded (&p);   // embedded in the Rack window: give it back
     windows().add (new PluginWindow (p, title));
 }
 
 void PluginWindow::closeFor (juce::AudioPluginInstance* p)
 {
     // called right before the plugin is deleted
+    if (onEditorNeeded) onEditorNeeded (p);
     for (int i = windows().size(); --i >= 0;)
         if (&windows()[i]->plugin == p)
             windows().remove (i);
@@ -89,6 +91,8 @@ void PluginWindow::replace (juce::AudioPluginInstance* oldOne, juce::AudioPlugin
 {
     if (oldOne == nullptr || newOne == nullptr)
         return;
+
+    if (onEditorNeeded) onEditorNeeded (oldOne);   // the Rack window picks the new one up by itself
 
     for (int i = windows().size(); --i >= 0;)
     {
@@ -108,8 +112,24 @@ void PluginWindow::replace (juce::AudioPluginInstance* oldOne, juce::AudioPlugin
     }
 }
 
+void PluginWindow::closeWindowFor (const juce::AudioPluginInstance* p)
+{
+    for (int i = windows().size(); --i >= 0;)
+        if (&windows()[i]->plugin == p)
+            windows().remove (i);
+}
+
+bool PluginWindow::isOpenFor (const juce::AudioPluginInstance* p)
+{
+    for (auto* w : windows())
+        if (&w->plugin == p)
+            return true;
+    return false;
+}
+
 void PluginWindow::closeAll()
 {
+    if (onEditorNeeded) onEditorNeeded (nullptr);
     windows().clear();
     PluginThumbnails::get().reset();
 }

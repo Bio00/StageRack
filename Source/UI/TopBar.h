@@ -44,7 +44,7 @@ public:
     // app setting ("topBarLayout": keys in order, "-key" = hidden); blocks of a function switched off
     // in SETTINGS > Features are never shown.
     enum Item { itSession, itSnapshots, itMute, itAutomix, itGroups, itTempoWindow, itMidi, itTempos,
-                itDsp, itDevice, itPluginsSettings, itView, itLayoutTheme, numItems };
+                itDsp, itDevice, itPluginsSettings, itView, itLayoutTheme, itLive, numItems };
     static juce::String itemKey (int);
     static juce::String itemName (int);
     static int itemFeature (int);                  // features::Feature, -1 = always available
@@ -60,6 +60,8 @@ public:
     void itemsChanged();                                // layout again + onLayoutChanged
     std::function<void (const juce::String&)> onLayoutChanged;   // save it
     std::function<void()> onDeviceClicked;                       // the audio device info: audio settings
+    std::function<void()> onLiveClicked;                         // LIVE: the live / touch view on or off
+    void setLiveView (bool);
 
     /** Edit mode: the blocks don't react, they are dragged to a new place (the Customize window is open). */
     void setCustomizing (bool);
@@ -87,7 +89,7 @@ private:
     juce::TextButton pluginsButton { "PLUGINS" }, settingsButton { "SETTINGS" }, layoutButton { "VERTICAL" }, themeButton { "LIGHT" };
     juce::TextButton automixButton { "AUTOMIX" }, automixViewButton { "AM METERS" };
     juce::TextButton masterMuteButton { "MUTE ALL" };
-    juce::TextButton viewButton { "VIEW" };
+    juce::TextButton viewButton { "VIEW" }, liveButton { "LIVE" };
     juce::TextButton groupsButton { "GROUPS" }, tempoButton { "TEMPO" }, addTempoButton { "+" };
     juce::TextButton midiMapButton { "MIDI MAP" }, midiButton { "MIDI" };
     juce::uint32 midiEventsSeen = 0, midiActivityAt = 0;

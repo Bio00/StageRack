@@ -65,6 +65,18 @@ private:
     void syncRacks();
     void layoutRacks();
     void setVerticalLayout (bool);
+    void setLiveMode (bool);              // LIVE: opening a plugin shows the Rack window (setting "liveMode")
+    bool liveModeOn = false;
+    std::unique_ptr<class RackView> rackView;       // one rack, SuperRack style: in its window or here
+    std::unique_ptr<class RackWindow> rackWindow;
+    bool secondScreen = true;                        // setting "secondScreen": the Live view in its own window
+                                                     // (for a second, touch screen); off = here, instead of the racks
+    bool rackPageShown = false;                      // the Rack view replaces the racks in this window
+    void openRackWindow (int rackId = -1, int slot = -1);   // -1 = the selected rack
+    void showOverview();                             // OVERVIEW: back to all the racks
+    void setSecondScreen (bool);
+    void showRackPage (bool);
+    bool isRackViewShown() const;
     void setLightTheme (bool);
     void lookAndFeelChanged() override;
 

@@ -13,14 +13,18 @@ class TempoEngine;
 struct PeakMeter
 {
     std::atomic<float> peak { 0.0f };
+    std::atomic<float> peakAlt { 0.0f };   // a second reader (the Rack window), so the two don't steal peaks
 
     void push (float v) noexcept
     {
         auto prev = peak.load (std::memory_order_relaxed);
         while (v > prev && ! peak.compare_exchange_weak (prev, v, std::memory_order_relaxed)) {}
+        prev = peakAlt.load (std::memory_order_relaxed);
+        while (v > prev && ! peakAlt.compare_exchange_weak (prev, v, std::memory_order_relaxed)) {}
     }
 
-    float readAndReset() noexcept { return peak.exchange (0.0f, std::memory_order_relaxed); }
+    float readAndReset() noexcept    { return peak.exchange (0.0f, std::memory_order_relaxed); }
+    float readAndResetAlt() noexcept { return peakAlt.exchange (0.0f, std::memory_order_relaxed); }
 };
 
 /**
@@ -49,6 +53,7 @@ public:
         std::unique_ptr<juce::AudioPluginInstance> plugin;
         std::atomic<bool> bypassed { false };
         std::atomic<float> cpuMs { 0.0f };
+        PeakMeter outMeter[2];  // after the plugin, only while slotMetersOn (Rack window)
         int numChannels = 2;    // channels handed to processBlock
         bool mono = false;      // 1-in/1-out plugin on a stereo rack
         juce::Array<int> shownParams;      // parameter indices shown on the rack (message thread only)
@@ -287,6 +292,7 @@ public:
 
     PeakMeter inMeter[2], outMeter[2];
     std::atomic<juce::uint32> nonFiniteBlocks { 0 };   // blocks silenced because they held inf / NaN
+    std::atomic<bool> slotMetersOn { false }; // the Rack window shows this rack: measure each plugin's output
     std::atomic<float> cpuMs { 0.0f };       // chain time per processed block
     std::atomic<float> cpuLoad { 0.0f };     // chain time / block duration (0..1+)
     PeakMeter peakLoad;                      // max cpuLoad since last read

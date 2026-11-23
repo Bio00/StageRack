@@ -20,8 +20,8 @@ namespace cmd
         toggleLayout, toggleScenes, automixerWindow, lightTheme, tintRacks, editGroupsOn,
         tempoWindow, tapMaster, editGroupsWindow, addTempo,
         routingOnOff, addBus, groupFolder,
-        midiMap, midiWindow, sendKnobs,
-        lastCommand = sendKnobs
+        midiMap, midiWindow, sendKnobs, liveView, rackWindow, secondScreen,
+        lastCommand = secondScreen
     };
 
     /** Editing commands act on the racks only while the main window has the keyboard: the same

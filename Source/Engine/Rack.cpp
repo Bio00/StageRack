@@ -574,9 +574,22 @@ void Rack::runChain (juce::AudioBuffer<float>& buf, int numSamples) noexcept
     const auto c0 = threadCpuMs();
 
     if (! bypassed.load (std::memory_order_relaxed))
+    {
+        const bool meters = slotMetersOn.load (std::memory_order_relaxed);
+
         for (auto& s : slots)
             if (s.plugin != nullptr)
+            {
                 processSlot (s, buf, numSamples);
+
+                if (meters)   // a few flops per sample, only for the rack shown in the Rack window
+                {
+                    const int nc = juce::jmin (2, buf.getNumChannels());
+                    for (int c = 0; c < 2; ++c)
+                        s.outMeter[c].push (buf.getMagnitude (juce::jmin (c, nc - 1), 0, numSamples));
+                }
+            }
+    }
 
     const auto ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1000.0;
     cpuMs.store ((float) ms, std::memory_order_relaxed);

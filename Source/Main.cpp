@@ -11,6 +11,7 @@
 #include "SessionRender.h"
 #include "EditTest.h"
 #include "EditorTest.h"
+#include "ThumbProbe.h"
 #include "UndoTest.h"
 #include "DeviceGuardTest.h"
 #include "StressTest.h"
@@ -740,6 +741,14 @@ public:
         {
             juce::Process::setDockIconVisible (false);
             runUndoSelfTest();
+            return;
+        }
+
+        if (args.contains ("--thumb-probe"))
+        {
+            static std::unique_ptr<ThumbProbe> probe;   // drives itself on the message loop, exits with _Exit
+            probe = std::make_unique<ThumbProbe> (args);
+            if (probe->start() != 0) std::_Exit (1);
             return;
         }
 
