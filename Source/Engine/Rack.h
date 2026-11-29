@@ -49,6 +49,14 @@ public:
         bool paramsChosen = false;         // false = use the default selection
         float uiSize = 1.0f;               // slot width (horizontal) / height (vertical) weight in the rack
         int viewMode = 1;                  // 0 = parameters, 1 = mini picture of the editor, 2 = plugin meters
+        std::atomic<int> tempo { -1 };     // tempo this plugin plays with (0 = master, 1..), -1 = the rack's (Rack::tempoIndex)
+        // Sidechain: the plugin's first aux input bus fed from device inputs (key from a mic,
+        // zero latency: the device inputs are there before any rack runs). -1 = off.
+        std::atomic<int> sidechain { -1 };          // first device input channel
+        std::atomic<int> sidechainRack { -1 };      // or: the output of this rack (id; it runs in an earlier stage)
+        Rack* scSource = nullptr;                   // that rack, set with the graph (AudioEngine::applyGraphLocked)
+        std::atomic<bool> sidechainStereo { false };
+        int scStart = 0, scChannels = 0;            // where the aux bus sits in the processBlock buffer (0 = not enabled)
         juce::StringArray hiddenMeters;    // names of the plugin meters not shown (message thread only)
         std::atomic<int> hopCalls { 0 };   // detected internal hop, in device callbacks (0 = none)
         std::atomic<int> hopPhase { -1 };  // callback phase its hop was moved to (see HopAligner)
@@ -126,8 +134,17 @@ public:
     juce::String name;
     juce::Colour colour;
 
-    /** Prepares a plugin for this rack (bus layout, sample rate). Call before setPlugin(). */
-    static void configurePlugin (juce::AudioPluginInstance&, double sampleRate, int blockSize);
+    /** Prepares a plugin for this rack (bus layout, sample rate). Call before setPlugin().
+        withSidechain: also enable its first aux input bus (stereo, else mono) if it has one. */
+    static void configurePlugin (juce::AudioPluginInstance&, double sampleRate, int blockSize, bool withSidechain = false);
+
+    /** Has an aux (sidechain) input bus that can be switched on. */
+    static bool supportsSidechain (juce::AudioPluginInstance&);
+
+    /** Sidechain of a slot from device input `channel` (-1 = off). Re-prepares the plugin
+        (its bus layout changes) only when the bus has to be switched on or off: that rack may
+        skip a few blocks. Returns false if the plugin refused the bus. */
+    bool setSidechain (int slot, int channel, bool stereo, int sourceRackId = -1);   // AudioEngine::setSidechain rebuilds the graph
 
     /** Swaps a plugin into a slot; returns the previous one so the caller can delete it
         on the message thread (after closing its editor). */
@@ -211,7 +228,7 @@ public:
         return point >= 1 && point <= 3 && tempoTapValid[(size_t) point] ? tempoTapBuffer.getReadPointer (point - 1) : nullptr;
     }
     const TempoEngine* tempo = nullptr;     // set by AudioEngine
-    juce::AudioPlayHead* getPlayHead() noexcept { return &playHead; }
+    juce::AudioPlayHead* getPlayHead (int slot = 0) noexcept { return headFor (slot); }
 
     // Chaining: input from another rack's output instead of the device (-1 = device).
     // Set through AudioEngine::setRackInputSource (it rebuilds the processing stages).
@@ -259,7 +276,7 @@ public:
     struct Feed
     {
         Rack* src = nullptr;
-        int kind = 0;           // 0 = chain (input from rack), 1 = routed output, 2 = send
+        int kind = 0;           // 0 = chain (input from rack), 1 = routed output, 2 = send, 3 = sidechain key (order only)
         int send = -1;          // kind 2: send index (bus letter - 1)
         float gain = 0.0f;      // audio thread (this bus): gain applied in the last block
     };
@@ -269,7 +286,8 @@ public:
     bool feedsABus = false;                       // some output (main or extra) reaches a bus
     bool isActiveBus = false;                     // input = sum of the feeds
     std::atomic<juce::uint32> sendAllowed { 0 };  // bit k: a send to bus k+1 is possible (exists, no loop)
-    bool feedIsOn (const Feed& f) const noexcept  { return f.kind != 2 || f.src->sends[(size_t) f.send].isOn(); }
+    // a sidechain key only orders the racks: no audio summed, no latency, no solo path
+    bool feedIsOn (const Feed& f) const noexcept  { return f.kind != 3 && (f.kind != 2 || f.src->sends[(size_t) f.send].isOn()); }
 
     // Solo, per callback (engine): heard = soloed or fed by a soloed rack; feeds = feeds a soloed rack.
     bool anySolo = false, soloHeard = false, soloFeeds = false;
@@ -371,20 +389,28 @@ public:
         with --automix-probe, see docs/MANUALE.md (Automixer). */
     static inline std::atomic<float> automixAvgMs { 5.0f }, automixHoldMs { 40.0f }, automixReleaseDbPerSec { 100.0f },
                                      automixHighPassHz { 200.0f }, automixLowPassHz { 4000.0f };
+    /** Tempo a slot's plugin actually plays with (its own, or the rack's). */
+    int tempoOfSlot (int slot) const noexcept;
+
 private:
+    // one play head per slot: a plugin can follow its own tempo (Slot::tempo) instead of the rack's
     struct TempoPlayHead final : juce::AudioPlayHead
     {
-        explicit TempoPlayHead (const Rack& r) : rack (r) {}
         juce::Optional<PositionInfo> getPosition() const override;
-        const Rack& rack;
+        const Rack* rack = nullptr;
+        int slot = 0;
     };
-    TempoPlayHead playHead { *this };
+    std::array<TempoPlayHead, maxSlots> playHeads;
+    TempoPlayHead* headFor (int slot) noexcept { return &playHeads[(size_t) juce::jlimit (0, maxSlots - 1, slot)]; }
 
     juce::AudioBuffer<float> twinBuffer;   // hand-over: the twin's copy of the slot input
     juce::AudioBuffer<float> dryBuffer;    // true bypass: dry copy for the crossfade, silent drain input
     std::vector<std::unique_ptr<juce::AudioPluginInstance>> discarded;   // message thread, see takeDiscarded()
     void dropTwin (Slot&);                 // processLock held
     juce::MidiBuffer midi;
+    const float* const* scInputs = nullptr;   // audio thread: this callback's device inputs (sidechains)
+    int scNumInputs = 0;
+    void feedSidechain (Slot&, juce::AudioBuffer<float>&, int numSamples) noexcept;
     juce::LinearSmoothedValue<float> gain { 1.0f }, inGain { 1.0f };
     double sampleRate = 48000.0;
     int deviceBlockSize = 512, pluginBlockSize = 512;

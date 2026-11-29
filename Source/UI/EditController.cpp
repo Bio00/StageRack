@@ -86,7 +86,7 @@ juce::Array<Rack*> EditController::linkedRacks (const Rack& origin, const juce::
     auto& engine = session.getEngine();
 
     const bool bySelection = selectedRacks.contains (origin.getId())
-                          && (mods.isAltDown() || (kind == Link::plugin && mods.isShiftDown()));
+                          && (mods.isAltDown() || ((kind == Link::plugin || kind == Link::routing) && mods.isShiftDown()));
     const int group = kind != Link::routing && session.isEditGroupActive (origin.editGroup) ? origin.editGroup : 0;
 
     if (! bySelection && group == 0)

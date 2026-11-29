@@ -4,6 +4,8 @@
 #include "MainComponent.h"
 #include "AudioDevicePanel.h"
 #include "../Engine/Features.h"
+#include "LogExport.h"
+#include "PluginWindow.h"
 
 namespace stagerack
 {
@@ -235,6 +237,19 @@ public:
         label (perf, threadsLabel, "DSP threads");
         perf.add (threads);
 
+        forceMulticore.setButtonText ("Force multicore (always spread the racks over the cores)");
+        forceMulticore.setToggleState (engine.forceParallel.load(), juce::dontSendNotification);
+        forceMulticore.setTooltip ("Off (default): the extra cores join only when the racks' work is more than about 30% "
+                                   "of the buffer time; below that one core does it all with margin and uses less CPU.\n"
+                                   "On: the racks are always split over the cores, even when light (more CPU at rest, "
+                                   "the heavy moments start already spread).");
+        forceMulticore.onClick = [this]
+        {
+            engine.forceParallel = forceMulticore.getToggleState();
+            plugins.getSettings().setValue ("forceMulticore", forceMulticore.getToggleState());
+        };
+        perf.add (forceMulticore);
+
         spread.setButtonText ("Spread heavy-plugin hops across callbacks (zero latency)");
         spread.setToggleState (engine.hopAlignEnabled.load(), juce::dontSendNotification);
         spread.setTooltip ("Frame-based plugins (e.g. De-Feedback) do their heavy work once per internal hop. "
@@ -298,6 +313,7 @@ public:
             Rows r (w);
             dspTitle.setBounds (r.row (24));
             auto t = r.row (28); threadsLabel.setBounds (t.removeFromLeft (150)); threads.setBounds (t.removeFromLeft (300));
+            forceMulticore.setBounds (r.row (26));
             r.gap (8);
             spread.setBounds (r.row (26));
             spreadNote.setBounds (r.text (spreadNote, 26));
@@ -400,6 +416,16 @@ public:
             plugins.getSettings().setValue ("outFollowsIn", Session::outputsFollowInputs);
         };
         look.add (outFollows);
+        closeOthers.setButtonText ("Opening a plugin closes the other plugin windows");
+        closeOthers.setToggleState (PluginWindow::closeOthers, juce::dontSendNotification);
+        closeOthers.setTooltip ("One plugin window at a time: the one you were working on closes when you open the next. "
+                                "Windows set to ON TOP (button at the top right of each plugin) stay open.");
+        closeOthers.onClick = [this]
+        {
+            PluginWindow::closeOthers = closeOthers.getToggleState();
+            plugins.getSettings().setValue ("pluginWindowsCloseOthers", PluginWindow::closeOthers);
+        };
+        look.add (closeOthers);
         note (look, outFollowsNote, "Picking IN 5 (mono) also sets OUT 5 (mono); IN 5-6 sets OUT 5-6. New racks are mono, "
                                     "on the next free input. Racks going to a bus or to no output keep theirs.");
 
@@ -431,6 +457,7 @@ public:
             r.gap (4);
             outFollows.setBounds (r.row (26));
             outFollowsNote.setBounds (r.text (outFollowsNote, 26));
+            closeOthers.setBounds (r.row (26));
             return r.y + 12;
         };
 
@@ -507,6 +534,11 @@ public:
         changelog.setTooltip ("Release notes of every StageRack version up to this one");
         changelog.onClick = [] { MainComponent::showWhatsNew (false); };
         upd.add (changelog);
+        exportLogs.setButtonText ("Export Logs...");
+        exportLogs.setTooltip ("Saves one zip with dropout logs, settings, crash reports, the session and a system summary, "
+                               "to send from any computer when something went wrong. Nothing is sent by StageRack.");
+        exportLogs.onClick = [this] { logexport::run (session); };
+        upd.add (exportLogs);
         versionLabel.setText ("StageRack " + update::currentVersion(), juce::dontSendNotification);
         versionLabel.setFont (theme::font (12.0f));
         upd.add (versionLabel);
@@ -519,7 +551,7 @@ public:
             autoUpdate.setBounds (r.row (26));
             updateNote.setBounds (r.text (updateNote, 26));
             r.gap (6);
-            auto b = r.row (28); checkUpdates.setBounds (b.removeFromLeft (120)); b.removeFromLeft (8); changelog.setBounds (b.removeFromLeft (120));
+            auto b = r.row (28); checkUpdates.setBounds (b.removeFromLeft (120)); b.removeFromLeft (8); changelog.setBounds (b.removeFromLeft (120)); b.removeFromLeft (8); exportLogs.setBounds (b.removeFromLeft (130));
             return r.y + 12;
         };
 
@@ -781,7 +813,7 @@ private:
     juce::Label sceneTitle, nextLabel, prevLabel, midiInfo;
     juce::Label lookTitle, lightNote, tapFlashLabel, tapFlashNote, layoutTitle, racksTitle, pluginViewLabel, pluginViewNote, outFollowsNote;
     juce::OwnedArray<juce::ToggleButton> commandToggles;
-    juce::ToggleButton outFollows;
+    juce::ToggleButton outFollows, closeOthers;
     juce::ComboBox pluginView;
     juce::Label updatesTitle, updateNote, versionLabel;
     juce::Label featuresTitle, featuresNote, topBarNote, sessionAppTitle, sessionAppNote;
@@ -789,8 +821,8 @@ private:
     juce::OwnedArray<juce::ToggleButton> featureToggles;
     juce::OwnedArray<juce::Label> featureNotes;
     juce::TextButton customizeTopBar;
-    juce::ToggleButton spread, lightTheme, autoUpdate, isolate;
-    juce::TextButton respread, checkUpdates, changelog;
+    juce::ToggleButton spread, forceMulticore, lightTheme, autoUpdate, isolate;
+    juce::TextButton respread, checkUpdates, changelog, exportLogs;
     juce::ComboBox threads, spin, tapFlash;
     juce::Slider nextCC, prevCC;
 };

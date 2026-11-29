@@ -13,6 +13,7 @@
 #include "../Update/Updater.h"
 #include "../Update/Changelog.h"
 #include "ChangelogWindow.h"
+#include "LogExport.h"
 #include "../Engine/CoreAudioProbe.h"
 #include <thread>
 #include <cstdio>
@@ -40,6 +41,7 @@ MainComponent::MainComponent()
     engine.osc.setEnabled (settings.getBoolValue ("oscIn", false) && features::has (features::tempo),   // OSC drives the tempos
                            settings.getIntValue ("oscPort", OscInput::defaultPort));
     engine.hopAlignEnabled = settings.getBoolValue ("hopAlign", true);
+    engine.forceParallel = settings.getBoolValue ("forceMulticore", false);   // SETTINGS -> Performance
     engine.logWatch = std::getenv ("STAGERACK_WATCHLOG") != nullptr;   // diagnostics: print the hop watch decisions
     if (engine.logWatch) std::setvbuf (stdout, nullptr, _IOLBF, 0);
     engine.setWakeAssistMode (settings.getIntValue ("wakeAssist", 0));
@@ -71,6 +73,8 @@ MainComponent::MainComponent()
                 rc->markRackGone();
     };
     session->onPluginReplaced = [] (juce::AudioPluginInstance* o, juce::AudioPluginInstance* n) { PluginWindow::replace (o, n); };
+    PluginWindow::setSession (session.get());   // the bar of the plugin windows (tempo, sidechain)
+    PluginWindow::closeOthers = settings.getBoolValue ("pluginWindowsCloseOthers", true);
     session->addChangeListener (this);
     session->captureAppSettings = [this] { return captureAppSettings(); };
     session->applyAppSettings = [safe = juce::Component::SafePointer<MainComponent> (this)] (const juce::ValueTree& t)
@@ -614,6 +618,7 @@ void MainComponent::commonConstructorTail()
     juce::PopupMenu extra;
     extra.addItem ("What's New...", [] { showWhatsNew (false); });
     extra.addItem ("Check for Updates...", [this] { updater->checkNow(); });
+    extra.addItem ("Export Logs...", [this] { logexport::run (*session); });
     extra.addSeparator();
     extra.addCommandItem (&commands, cmd::audioSettings, "Settings...");
     juce::MenuBarModel::setMacMainMenu (&appMenu, &extra);
@@ -1014,12 +1019,47 @@ void MainComponent::runUiBench()
     const int n = juce::SystemStats::getEnvironmentVariable ("STAGERACK_UI_BENCH", "128").getIntValue();
     struct Step { const char* name; std::function<void()> fn; };
     auto steps = std::make_shared<std::vector<Step>>();
-    steps->push_back ({ "add racks", [this, n] { session->addRacks (n, false); } });
-    steps->push_back ({ "add bus", [this] { session->addBus(); } });
-    steps->push_back ({ "add rack", [this] { session->addRacks (1, false); } });
-    steps->push_back ({ "markDirty", [this] { session->markDirty(); } });
-    steps->push_back ({ "undo", [this] { session->undo(); } });
-    steps->push_back ({ "add bus 2", [this] { session->addBus(); } });
+
+    // drawing what is on screen: every rack's picture redrawn (cache invalid), then scrolling
+    auto redrawAll = [this]
+    {
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        for (int k = 0; k < 10; ++k)
+        {
+            for (auto* rc : rackComponents) rc->repaint();
+            (void) rackViewport.createComponentSnapshot (rackViewport.getLocalBounds(), true, 2.0f);
+        }
+        std::printf ("[ui-bench] redraw all racks (x10, %s) %7.1f ms each\n", verticalLayout ? "vertical" : "horizontal",
+                     (juce::Time::getMillisecondCounterHiRes() - t0) / 10.0);
+    };
+    auto scrollAll = [this]
+    {
+        const auto t0 = juce::Time::getMillisecondCounterHiRes();
+        const int count = 40;
+        for (int k = 0; k < count; ++k)
+        {
+            if (verticalLayout) rackViewport.setViewPosition ((k * 37) % juce::jmax (1, rackContainer.getWidth() - rackViewport.getWidth()), 0);
+            else                rackViewport.setViewPosition (0, (k * 37) % juce::jmax (1, rackContainer.getHeight() - rackViewport.getHeight()));
+            (void) rackViewport.createComponentSnapshot (rackViewport.getLocalBounds(), true, 2.0f);
+        }
+        std::printf ("[ui-bench] scroll (x%d) %7.1f ms each\n", count, (juce::Time::getMillisecondCounterHiRes() - t0) / count);
+        rackViewport.setViewPosition (0, 0);
+    };
+    steps->push_back ({ "redraw", redrawAll });
+    steps->push_back ({ "scroll", scrollAll });
+    steps->push_back ({ "layout", [this] { setVerticalLayout (! verticalLayout); } });
+    steps->push_back ({ "redraw", redrawAll });
+    steps->push_back ({ "scroll", scrollAll });
+    steps->push_back ({ "layout", [this] { setVerticalLayout (! verticalLayout); } });
+    if (n > 0)   // STAGERACK_UI_BENCH=0: drawing only
+    {
+        steps->push_back ({ "add racks", [this, n] { session->addRacks (n, false); } });
+        steps->push_back ({ "add bus", [this] { session->addBus(); } });
+        steps->push_back ({ "add rack", [this] { session->addRacks (1, false); } });
+        steps->push_back ({ "markDirty", [this] { session->markDirty(); } });
+        steps->push_back ({ "undo", [this] { session->undo(); } });
+        steps->push_back ({ "add bus 2", [this] { session->addBus(); } });
+    }
     auto index = std::make_shared<size_t> (0);
     auto next = std::make_shared<std::function<void()>>();
     juce::Component::SafePointer<MainComponent> safe (this);
@@ -1129,8 +1169,37 @@ void MainComponent::timerCallback()
     topBar->updateMeters();
     edit->syncGroupParameters();   // a knob turned in a plugin window: same knob in its edit group
 
+    // only the racks in view: one scrolled away would redraw meters / texts nobody sees (and
+    // spoil its cached picture), 30 times a second each; it catches up when it scrolls in
+    const auto view = rackViewport.getViewArea().expanded (40);
+
+    // STAGERACK_UI_SIMLIVE=1: meters and automix gains move as with live mics (UI cost tests
+    // without audio: with silent inputs nothing on the racks is ever redrawn)
+    static const bool simLive = juce::SystemStats::getEnvironmentVariable ("STAGERACK_UI_SIMLIVE", {}).isNotEmpty();
+    static const bool paintStats = juce::SystemStats::getEnvironmentVariable ("STAGERACK_PAINT_STATS", {}).isNotEmpty();
+    if (paintStats && latencyCheckCounter % 30 == 0)
+    {
+        extern void dumpPaintStats();
+        dumpPaintStats();
+    }
+
+    if (simLive)
+    {
+        auto& rnd = juce::Random::getSystemRandom();
+        for (auto* rc : rackComponents)
+        {
+            auto& r = rc->getRack();
+            for (int c = 0; c < 2; ++c)
+            {
+                r.inMeter[c].push (rnd.nextFloat() * 0.8f);
+                r.outMeter[c].push (rnd.nextFloat() * 0.8f);
+            }
+            r.automixGainDb = -40.0f * rnd.nextFloat();
+        }
+    }
+
     for (auto* rc : rackComponents)
-        if (rc->isShowing() && ! rc->isRackGone())
+        if (rc->isShowing() && ! rc->isRackGone() && rc->getBounds().intersects (view))
             rc->updateMeters();
 
     // MIDI bank ring on the racks: redraw when the bank moves or bank mappings come / go
@@ -1428,7 +1497,13 @@ juce::PopupMenu MainComponent::AppMenu::getMenuForIndex (int, const juce::String
 
     switch (index)
     {
-        case 0:  return owner.commandItems ({ cmd::newSession, cmd::openSession, 0, cmd::saveSession, cmd::saveSessionAs });
+        case 0:
+        {
+            auto m = owner.commandItems ({ cmd::newSession, cmd::openSession, 0, cmd::saveSession, cmd::saveSessionAs });
+            m.addSeparator();
+            m.addItem ("Export Logs...", [&s = *owner.session] { logexport::run (s); });   // a zip to send from anywhere
+            return m;
+        }
         case 1:  return owner.commandItems ({ cmd::undo, cmd::redo, 0, cmd::copy, cmd::paste, cmd::duplicate, cmd::deleteSelection, 0,
                                               cmd::selectAll, cmd::deselect, 0,
                                               cmd::consecutiveInMono, cmd::consecutiveInStereo, cmd::consecutiveOutMono, cmd::consecutiveOutStereo });

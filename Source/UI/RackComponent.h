@@ -87,6 +87,22 @@ private:
     juce::Label nameLabel, infoLabel;
     juce::ComboBox inputBox;
     OwnPopupComboBox outputBox;
+
+    /** Modifiers held when a routing menu was opened: JUCE calls onChange asynchronously after
+        the menu closes, when Shift / Alt may already be released (then only one rack changed). */
+    struct ModsAtOpen final : juce::MouseListener
+    {
+        void mouseDown (const juce::MouseEvent& e) override { mods = e.mods; }
+        juce::ModifierKeys take()
+        {
+            const auto now = juce::ModifierKeys::getCurrentModifiers();
+            const auto m = juce::ModifierKeys (now.getRawFlags() | (mods.getRawFlags() & juce::ModifierKeys::allKeyboardModifiers));
+            mods = {};
+            return m;
+        }
+        juce::ModifierKeys mods;
+    };
+    ModsAtOpen inputMods, outputMods;
     void showOutputMenu();
     void toggleExtraOutput (int code, const juce::ModifierKeys&);
     juce::String outputName (int code) const;
@@ -96,7 +112,25 @@ private:
     juce::TextButton menuButton { juce::String::fromUTF8 ("\xe2\x80\xa2\xe2\x80\xa2\xe2\x80\xa2") };
     std::unique_ptr<ResizeHandle> resizeHandle;
     SendsPanel sendsPanel;
-    juce::Viewport slotView, sendsView;      // plugins and sends scroll when they don't fit
+    /** The wheel scrolls the slots only along them: a wheel turned across the slots (vertical
+        wheel on a horizontal rack) goes on to the racks' viewport. Before, a horizontal rack
+        whose plugins did not fit took the vertical wheel to slide its plugins sideways, and
+        the rack list seemed stuck while the pointer was over the plugins. */
+    struct AlongViewport final : juce::Viewport
+    {
+        void mouseWheelMove (const juce::MouseEvent& e, const juce::MouseWheelDetails& w) override
+        {
+            const bool across = alongX ? std::abs (w.deltaY) > std::abs (w.deltaX) && ! e.mods.isShiftDown()
+                                       : std::abs (w.deltaX) > std::abs (w.deltaY);
+            if (across)
+                juce::Component::mouseWheelMove (e, w);   // to the parent: the rack list scrolls
+            else
+                juce::Viewport::mouseWheelMove (e, w);
+        }
+        bool alongX = false;   // horizontal rack: the slots scroll sideways
+    };
+    AlongViewport slotView;
+    juce::Viewport sendsView;                 // plugins and sends scroll when they don't fit
     juce::Component slotHolder;
     std::unique_ptr<SplitHandle> splitHandle, inputHandle, outputHandle;   // sends | plugins, input | plugins, sends | output
     int inputLength = 0, outputLength = 0;    // the sections' heights now (the dividers start from these)

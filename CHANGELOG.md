@@ -2,6 +2,21 @@
 
 Ogni versione ha la sua sezione `## versione — data`. L'app mostra queste note da sola dopo un aggiornamento (e dal menu StageRack → What's New...); `scripts/release.sh` usa la sezione della versione come note della release su GitHub.
 
+## 0.12.1-beta — 2026-11-29
+
+- **Sidechain nella finestra del plugin**: per i plugin che lo hanno, la barra in cima alla finestra sceglie la chiave: un ingresso della scheda (mono o coppia stereo) oppure **l'uscita di un altro rack** (i rack che creerebbero un anello sono in grigio). Salvato con la sessione, annullabile.
+- **Tempo per plugin**: nella stessa barra, TEMPO sceglie quale tempo segue quel plugin ("rack" = quello del rack, come prima).
+- **ON TOP** in alto a destra di ogni finestra di plugin: la tiene sopra le altre finestre.
+- **Una finestra di plugin alla volta**: aprendo un plugin si chiudono le finestre degli altri (non quelle ON TOP). Si spegne in SETTINGS → Appearance.
+- **Export Logs...** (menu File, menu StageRack, SETTINGS → Updates): uno zip con log dei dropout, impostazioni, lista plugin, sessione, rapporti di crash recenti e riepilogo del sistema, da mandare quando un problema capita su un altro computer.
+- **Force multicore** (SETTINGS → DSP threads): i core in più restano sempre accesi invece di accendersi solo quando il lavoro supera il 30% del buffer.
+- **Tap tempo, tolleranza Off**: con "Off (tap only)" l'audio non corregge mai il tempo tappato.
+- **⇧ sull'ingresso o l'uscita** con più rack selezionati: tutti prendono lo stesso canale (⌥⇧ = canali consecutivi). Prima non funzionava: il tasto veniva letto dopo la chiusura del menu.
+- **Dimensione degli slot su più rack**: trascinando la maniglia di uno slot con ⌥ lo stesso slot dei rack selezionati prende la stessa dimensione, con ⇧ la stessa proporzione; ⌥/⇧ + doppio click = tutti alla dimensione di default.
+- **Interfaccia molto più leggera con il segnale in movimento** (soprattutto in orizzontale e con l'automixer): quando in un rack cambiavano due zone lontane (meter IN a sinistra e OUT a destra, oppure barra e meter dell'automix), veniva ridisegnato tutto il rack, plugin compresi, 30 volte al secondo. Ora si ridisegnano solo le zone cambiate: 20 rack con meter e automix in movimento, thread dell'interfaccia da ~44% a ~17%, CPU dell'app da 35% a 25% (orizzontale) e da 51% a 26% (verticale).
+- **Vista orizzontale**: la rotella sopra i plugin di un rack scorre la lista dei rack (prima faceva scorrere i plugin di lato e i rack sembravano bloccati); i meter dei rack fuori vista non vengono più aggiornati.
+- **DSP nella barra in alto**: i testi restano leggibili anche con la finestra stretta.
+
 ## 0.12.0-beta — 2026-11-27
 
 - **"BUFFER: USE N" quando la catena non ci sta**: se i plugin di un rack sforano il tempo del buffer più volte in pochi secondi, la barra in alto lo dice in rosso e indica il buffer più piccolo che basta (con margine per scheda e driver); dal menu lo imposti con un click. Gli stalli della scheda o del sistema non contano: lì un buffer più grande non serve. Un minuto pulito toglie l'avviso.

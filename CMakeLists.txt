@@ -7,7 +7,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 # Universal binary: runs natively on Apple Silicon and Intel Macs.
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 
-project(StageRack VERSION 0.12.0 LANGUAGES C CXX OBJC OBJCXX)
+project(StageRack VERSION 0.12.1 LANGUAGES C CXX OBJC OBJCXX)
 
 # Pre-release label ("beta", "" for a final release). The full version ("0.2.0-beta") must match
 # the GitHub release tag ("v0.2.0-beta"): the built-in updater compares them.
@@ -122,6 +122,10 @@ target_compile_definitions(StageRack PRIVATE
     JUCE_PLUGINHOST_VST=${STAGERACK_HOST_VST}
     JUCE_DISPLAY_SPLASH_SCREEN=0
     DONT_SET_USING_JUCE_NAMESPACE=1
+    # Repaint only the dirty rectangles (Metal layer): without it macOS merges them into one
+    # bounding box, so meters moving on the first and last rack redrew the whole rack area
+    # 30 times a second (slots, knobs...). See DEV-NOTES "automix / meter in movimento".
+    JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1
     STAGERACK_VERSION="${STAGERACK_FULL_VERSION}")
 
 # CPU tuning only for the arm64 slice (every Apple Silicon Mac is >= M1).

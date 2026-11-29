@@ -964,7 +964,8 @@ void TempoEngine::audioSays (int i, double bpm, double beatTime, double unit, do
     s.audioBpm = bpm;
     const bool follow = s.cfg.audioMode == audioFollow;
 
-    if (s.anchorBpm > 0.0 && std::abs (bpm - s.anchorBpm) > 0.01 * (double) s.cfg.audioWindowPct * s.anchorBpm)
+    if (s.anchorBpm > 0.0 && (s.cfg.audioWindowPct <= 0.0f   // tolerance Off: nothing is close enough
+                              || std::abs (bpm - s.anchorBpm) > 0.01 * (double) s.cfg.audioWindowPct * s.anchorBpm))
     {
         // far from what you gave: your tempo wins; with "return after N s" the audio takes over
         // only if it keeps saying the same thing that long
@@ -1182,7 +1183,7 @@ void TempoEngine::fromTree (const juce::ValueTree& t)
         c.audioPoint = juce::jlimit (0, (int) pointPostFader, (int) e.getProperty ("audioPoint", 0));
         c.audioRackId = (int) e.getProperty ("audioRack", -1);
         c.returnToAudioSec = juce::jlimit (0, 120, (int) e.getProperty ("returnSec", 0));
-        c.audioWindowPct = juce::jlimit (1.0f, 25.0f, (float) e.getProperty ("audioWin", 4.0f));
+        c.audioWindowPct = juce::jlimit (0.0f, 25.0f, (float) e.getProperty ("audioWin", 4.0f));   // 0 = off
         c.outWhat = juce::jlimit (0, (int) outTaps, (int) e["outWhat"]);
         c.midiOutId = e["midiOut"].toString();
         c.midiOutName = e["midiOutName"].toString();

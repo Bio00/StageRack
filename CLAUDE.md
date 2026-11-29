@@ -22,9 +22,9 @@ scripts/package.sh                      # dist/ firmata ad-hoc + zip
 scripts/release.sh                      # package + test + tag v<versione> + release GitHub (note = sezione CHANGELOG)
 ```
 - `--bench-device` (CoreAudio reale, workgroup vero) è **l'unico benchmark affidabile**; `--bench` offline è pessimista.
-- Altri strumenti CLI (vedi `Source/Main.cpp`): `--plugin-probe`, `--watch-test`, `--spread-test`, `--handover-test`, `--automix-probe`, `--soak`, `--sandbox-test`, `--stress-lifecycle`, `--midi-loop-test`, `--param-probe`, `--tempo-probe`, `--check-update [--download] [--fake-version]`, `--whats-new`, render PNG senza device: `--render-racks <dir> [--routing|--midi|--view n]`, `--render-session`, `--render-settings`, `--render-browser`, `--render-changelog`. `STAGERACK_UI_BENCH=<n>` misura l'interfaccia con n rack.
+- Altri strumenti CLI (vedi `Source/Main.cpp`): `--plugin-probe`, `--watch-test`, `--spread-test`, `--handover-test`, `--automix-probe`, `--soak`, `--sandbox-test`, `--stress-lifecycle`, `--midi-loop-test`, `--param-probe`, `--tempo-probe`, `--check-update [--download] [--fake-version]`, `--whats-new`, render PNG senza device: `--render-racks <dir> [--routing|--midi|--view n]`, `--render-session`, `--render-settings`, `--render-browser`, `--render-changelog`. `STAGERACK_UI_BENCH=<n>` misura l'interfaccia con n rack; `STAGERACK_UI_SIMLIVE=1` muove meter e automix come con segnale vero (senza, a ingressi muti, nulla si ridisegna); `STAGERACK_PAINT_STATS=1` stampa ridisegni/s di rack e slot.
 - Flusso: build dopo ogni modifica (`cmake --build build 2>&1 | grep -E "error" -A3`), selftest, bench-device per le prestazioni, verifica a vista. Aggiorna `docs/MANUALE.md` per le funzioni nuove, `CHANGELOG.md` (italiano, `## x.y.z-beta — data` in cima) per le release, e qui solo ciò che serve a lavorare.
-- Repo pubblico github.com/Bio00/StageRack, bundle id `com.bio.stagerack`. Ultima release v0.12.0-beta. Versione = `project VERSION` + `STAGERACK_VERSION_LABEL` in CMake, deve coincidere col tag. Autore commit = noreply GitHub, mai la Gmail.
+- Repo pubblico github.com/Bio00/StageRack, bundle id `com.bio.stagerack`. Ultima release v0.12.1-beta. Versione = `project VERSION` + `STAGERACK_VERSION_LABEL` in CMake, deve coincidere col tag. Autore commit = noreply GitHub, mai la Gmail.
 - Dati app: `~/Library/Application Support/StageRack/` (`StageRack.settings` XML, `plugins.xml`, `latency.xml`, `dropouts.log`, `Autosave.stagerack`). Sessione di test `~/Documents/StageRack-Test.stagerack`; sessione grande dell'utente `~/Documents/ZSP BIO.stagerack` (20 rack).
 
 ## Architettura (Source/)
@@ -54,7 +54,7 @@ scripts/release.sh                      # package + test + tag v<versione> + rel
 - `.mm`: `<Cocoa/Cocoa.h>` prima di JUCE; `DONT_SET_USING_JUCE_NAMESPACE=1` → sempre `juce::`. Stringhe UTF-8: `"\xe2\x8c\x98" "C"`.
 - `static const` pair con `std::initializer_list` = lista pendente: usare `std::vector`.
 - PopupMenu async: mai catturare `this`/plugin raw (SafePointer + rilettura). Stringhe tra thread solo sotto lock. CallOutBox con parent = top-level.
-- `RackComponent` ha `setBufferedToImage`: un repaint del genitore non basta → `MainComponent::repaintEverything()`.
+- `RackComponent` ha una cache propria (`RackCachedImage`, ridisegna ogni zona invalidata a parte: con CoreGraphics la clip di più zone è il loro rettangolo esterno → tutti gli slot ridipinti): un repaint del genitore non basta → `MainComponent::repaintEverything()`. In CMake `JUCE_COREGRAPHICS_RENDER_WITH_MULTIPLE_PAINT_CALLS=1` (layer Metal, rettangoli separati anche a livello finestra).
 - Lavoro per-frame nel paint costa caro (es. `paramtwins` → `PairCache`); ridisegnare solo su cambiamento.
 - Figli dello stesso eseguibile (`--scan-plugin`, `--probe-latency`, `--coreaudio-probe`, `--srk-sandbox:`) devono marcarsi background/accessory prima di NSApplication (`main()` è nostro, Main.cpp) o compaiono nel Dock.
 - coreaudiod bloccato (driver difettosi, Pro Tools Audio Bridge dopo kill): non è un bug nostro; l'app regge grazie a `CoreAudioProbe` (test: `STAGERACK_TEST_COREAUDIO_HANG=<s>`).

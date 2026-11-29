@@ -577,6 +577,91 @@ inline void runRoutingSelfTest (const std::function<void (bool, const juce::Stri
         check (dp->calls == idleCalls && std::abs (out.getSample (0, 48)) > 0.9f && std::abs (out.getSample (0, 0)) < 1.0e-6f,
                "true bypass with latency: not called, dry delayed by the plugin's 48 samples");
     }
+
+    {
+        // Sidechain: a plugin with an aux input bus (off until a key is chosen), keyed from a
+        // device input or from another rack's output (which then runs in an earlier stage).
+        // Per-plugin tempo: the slot's own play head, kept when the plugin moves.
+        struct KeyPlugin final : juce::AudioPluginInstance
+        {
+            KeyPlugin() : juce::AudioPluginInstance (BusesProperties().withInput ("Input", juce::AudioChannelSet::stereo(), true)
+                                                                      .withOutput ("Output", juce::AudioChannelSet::stereo(), true)
+                                                                      .withInput ("Sidechain", juce::AudioChannelSet::stereo(), false)) {}
+            bool isBusesLayoutSupported (const BusesLayout& l) const override
+            {
+                return l.getMainInputChannelSet() == juce::AudioChannelSet::stereo() && l.getMainOutputChannelSet() == juce::AudioChannelSet::stereo();
+            }
+            const juce::String getName() const override                        { return "Key Test"; }
+            void prepareToPlay (double, int) override                            {}
+            void releaseResources() override                                     {}
+            void processBlock (juce::AudioBuffer<float>& b, juce::MidiBuffer&) override
+            {
+                if (getBusCount (true) > 1 && getBus (true, 1)->isEnabled())
+                {
+                    auto key = getBusBuffer (b, true, 1);
+                    for (int i = 0; i < b.getNumSamples(); ++i)
+                        b.setSample (0, i, b.getSample (0, i) + key.getSample (0, i));   // out = main + key
+                }
+            }
+            double getTailLengthSeconds() const override                         { return 0.0; }
+            bool acceptsMidi() const override                                    { return false; }
+            bool producesMidi() const override                                   { return false; }
+            bool hasEditor() const override                                      { return false; }
+            juce::AudioProcessorEditor* createEditor() override                  { return nullptr; }
+            int getNumPrograms() override                                        { return 1; }
+            int getCurrentProgram() override                                     { return 0; }
+            void setCurrentProgram (int) override                                {}
+            const juce::String getProgramName (int) override                     { return {}; }
+            void changeProgramName (int, const juce::String&) override          {}
+            void getStateInformation (juce::MemoryBlock&) override               {}
+            void setStateInformation (const void*, int) override                 {}
+            void fillInPluginDescription (juce::PluginDescription& d) const override { d.name = getName(); d.pluginFormatName = "Test"; }
+        };
+
+        AudioEngine e;
+        auto& a = e.addRack();      // the keyed one
+        auto& src = e.addRack();    // the key source (after it in the list)
+        a.inputChannel = 0; a.stereoInput = false; a.outputChannel = 0;
+        src.inputChannel = 0; src.stereoInput = false; src.outputChannel = 2; src.gainDb = -6.0f;
+        auto plugin = std::make_unique<KeyPlugin>();
+        auto* kp = plugin.get();
+        Rack::configurePlugin (*plugin, sr, bs);
+        a.setPlugin (0, std::move (plugin));
+        e.prepare (sr, bs, {});
+
+        check (Rack::supportsSidechain (*kp) && a.getSlot (0).scChannels == 0, "sidechain: offered, bus off until chosen");
+        runBlocks (e, 50, 0.5f);
+        check (near (out.getSample (0, bs - 1), 0.5f), "sidechain off: the plugin hears no key");
+
+        check (e.setSidechain (a, 0, 0, false, -1) && a.getSlot (0).scChannels == 2, "sidechain from device input 1: bus switched on");
+        runBlocks (e, 50, 0.5f);
+        check (near (out.getSample (0, bs - 1), 1.0f), "sidechain from IN 1: key = 0.5 (out " + juce::String (out.getSample (0, bs - 1)) + ")");
+
+        check (e.setSidechain (a, 0, -1, true, src.getId()) && a.stage > src.stage, "sidechain from a rack: the source runs in an earlier stage");
+        runBlocks (e, 200, 0.5f);
+        check (near (out.getSample (0, bs - 1), 0.5f + 0.5f * db (-6.0f)) && near (out.getSample (2, bs - 1), 0.5f * db (-6.0f)),
+               "sidechain from a rack: its output after the fader is the key, the rack still plays (out "
+                 + juce::String (out.getSample (0, bs - 1)) + ")");
+
+        auto p2 = std::make_unique<KeyPlugin>();
+        Rack::configurePlugin (*p2, sr, bs);
+        src.setPlugin (0, std::move (p2));
+        check (! e.setSidechain (src, 0, -1, true, a.getId()), "sidechain loop (A keyed by B, B keyed by A): refused");
+        check (src.getSlot (0).sidechainRack.load() < 0, "refused loop leaves the key off");
+
+        e.setSidechain (a, 0, -1, false, -1);
+        runBlocks (e, 50, 0.5f);
+        check (a.getSlot (0).scChannels == 0 && near (out.getSample (0, bs - 1), 0.5f), "sidechain off again: bus off, no key");
+
+        // per-plugin tempo
+        a.tempoIndex = 1;
+        check (a.tempoOfSlot (0) == 1, "plugin tempo: follows its rack by default");
+        a.getSlot (0).tempo = 2;
+        check (a.tempoOfSlot (0) == 2 && a.tempoOfSlot (1) == 1, "plugin tempo: its own, the other slots keep the rack's");
+        a.moveSlot (0, 3);
+        check (a.getSlot (3).tempo == 2 && a.getSlot (0).tempo == -1 && kp->getPlayHead() == a.getPlayHead (3),
+               "plugin tempo: moves with the plugin, play head of its new slot");
+    }
 }
 
 } // namespace stagerack

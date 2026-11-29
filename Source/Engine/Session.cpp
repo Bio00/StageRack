@@ -249,7 +249,7 @@ private:
 
         flushIdlePlugins (session.engine, { rack });
         auto& slot = rack->getSlot (current.slot);
-        Rack::configurePlugin (*twin, rack->getSampleRate(), rack->getBlockSize());
+        Rack::configurePlugin (*twin, rack->getSampleRate(), rack->getBlockSize(), slot.scChannels > 0);   // same buses
         restoreState (*twin, stateOf (*current.original));
         copyParameters (*current.original, *twin);
 
@@ -397,6 +397,14 @@ void Session::removeTempo (int index)
         const auto t = rack.tempoIndex.load();
         if (t == index)     rack.tempoIndex = 0;
         else if (t > index) rack.tempoIndex = t - 1;
+
+        for (int k = 0; k < Rack::maxSlots; ++k)   // plugins with their own tempo
+        {
+            auto& slot = rack.getSlot (k);
+            const auto st = slot.tempo.load();
+            if (st == index)     slot.tempo = -1;   // back to the rack's
+            else if (st > index) slot.tempo = st - 1;
+        }
     }
 
     // scenes keep their tempos under the new numbers
@@ -1142,6 +1150,12 @@ juce::ValueTree Session::pluginToTree (const Rack& r, int s) const
 
     if (! slot.hiddenMeters.isEmpty())
         pt.setProperty ("hiddenMeters", slot.hiddenMeters.joinIntoString ("\n"), nullptr);
+    if (slot.tempo.load() >= 0)
+        pt.setProperty ("tempo", slot.tempo.load(), nullptr);   // its own tempo (else the rack's)
+    if (slot.sidechain.load() >= 0)
+        pt.setProperty ("sc", slot.sidechain.load(), nullptr).setProperty ("scStereo", slot.sidechainStereo.load(), nullptr);
+    if (slot.sidechainRack.load() >= 0)
+        pt.setProperty ("scRack", slot.sidechainRack.load(), nullptr);   // key from that rack's output
 
     if (auto xml = p->getPluginDescription().createXml())
         pt.appendChild (juce::ValueTree::fromXml (*xml), nullptr);
@@ -1264,6 +1278,10 @@ void Session::loadPluginFromTree (Rack& r, int slot, const juce::ValueTree& pt, 
     const bool paramsChosen = pt["paramsChosen"];
     const float slotSize = pt.hasProperty ("slotSize") ? (float) pt["slotSize"] : 1.0f;
     const int viewMode = pt["view"];
+    const int slotTempo = pt.hasProperty ("tempo") ? juce::jlimit (-1, TempoEngine::maxTempos - 1, (int) pt["tempo"]) : -1;
+    const int sidechain = pt.hasProperty ("sc") ? (int) pt["sc"] : -1;
+    const bool sidechainStereo = pt["scStereo"];
+    const int sidechainRack = pt.hasProperty ("scRack") ? (int) pt["scRack"] : -1;
     const auto hiddenMeters = juce::StringArray::fromLines (pt["hiddenMeters"].toString());
     juce::Array<int> shownParams;
     for (auto& t : juce::StringArray::fromTokens (pt["params"].toString(), ",", ""))
@@ -1276,7 +1294,7 @@ void Session::loadPluginFromTree (Rack& r, int slot, const juce::ValueTree& pt, 
     ++*pendingLoads;
 
     plugins.createPlugin (*known, r.getSampleRate(), r.getBlockSize(),
-        [this, weakGen, weakPending, generation, rackId, slot, bypass, state, paramsChosen, shownParams, slotSize, viewMode, hiddenMeters, newUndoStep] (std::unique_ptr<juce::AudioPluginInstance> p, const juce::String&)
+        [this, weakGen, weakPending, generation, rackId, slot, bypass, state, paramsChosen, shownParams, slotSize, viewMode, slotTempo, sidechain, sidechainStereo, sidechainRack, hiddenMeters, newUndoStep] (std::unique_ptr<juce::AudioPluginInstance> p, const juce::String&)
         {
             if (auto pending = weakPending.lock())
                 --*pending;
@@ -1288,7 +1306,7 @@ void Session::loadPluginFromTree (Rack& r, int slot, const juce::ValueTree& pt, 
             if (gen == nullptr || *gen != generation || rack == nullptr || p == nullptr)
                 return;
 
-            Rack::configurePlugin (*p, rack->getSampleRate(), rack->getBlockSize());
+            Rack::configurePlugin (*p, rack->getSampleRate(), rack->getBlockSize(), sidechain >= 0 || sidechainRack >= 0);
             restoreState (*p, state);
 
             int hopCalls = 0, hopPhase = -1;
@@ -1305,6 +1323,9 @@ void Session::loadPluginFromTree (Rack& r, int slot, const juce::ValueTree& pt, 
             rack->getSlot (slot).shownParams = shownParams;
             rack->getSlot (slot).uiSize = slotSize;
             rack->getSlot (slot).viewMode = viewMode;
+            rack->getSlot (slot).tempo = slotTempo;
+            if (! engine.setSidechain (*rack, slot, sidechain, sidechainStereo, sidechainRack))   // bus already on: no re-prepare
+                engine.setSidechain (*rack, slot, sidechain, sidechainStereo, -1);   // that rack is not there (yet)
             rack->getSlot (slot).hiddenMeters = hiddenMeters;
             rack->getSlot (slot).hiddenMeters.removeEmptyStrings();
 
@@ -1396,6 +1417,10 @@ void Session::movePlugin (Rack& from, int fromSlot, Rack& to, int toSlot)
     const int fView = fs.viewMode, tView = ts.viewMode;   // read before setPlugin() resets them
     const bool fChosen = fs.paramsChosen, tChosen = ts.paramsChosen;
     const auto fMeters = fs.hiddenMeters, tMeters = ts.hiddenMeters;
+    const int fTempo = fs.tempo, tTempo = ts.tempo;
+    const int fSc = fs.sidechain, tSc = ts.sidechain;
+    const bool fScSt = fs.sidechainStereo, tScSt = ts.sidechainStereo;
+    const int fScR = fs.sidechainRack, tScR = ts.sidechainRack;
 
     auto moving = from.setPlugin (fromSlot, nullptr);
     auto displaced = to.setPlugin (toSlot, std::move (moving));
@@ -1404,6 +1429,9 @@ void Session::movePlugin (Rack& from, int fromSlot, Rack& to, int toSlot)
     ts.shownParams = fParams; ts.paramsChosen = fChosen; ts.uiSize = fSize; ts.viewMode = fView;
     fs.shownParams = tParams; fs.paramsChosen = tChosen; fs.uiSize = tSize; fs.viewMode = tView;
     ts.hiddenMeters = fMeters; fs.hiddenMeters = tMeters;
+    ts.tempo = fTempo; fs.tempo = tTempo;
+    if (! engine.setSidechain (to, toSlot, fSc, fScSt, fScR))   engine.setSidechain (to, toSlot, fSc, fScSt, -1);
+    if (! engine.setSidechain (from, fromSlot, tSc, tScSt, tScR)) engine.setSidechain (from, fromSlot, tSc, tScSt, -1);
 
     ts.bypassed = fb; ts.hopCalls = fh; ts.hopPhase = fp;
     fs.bypassed = tb; fs.hopCalls = th; fs.hopPhase = tp;
@@ -1654,6 +1682,10 @@ Session::UndoState Session::captureUndoState() const
                   .setProperty ("params", params.joinIntoString (","), nullptr)
                   .setProperty ("slotSize", sl.uiSize, nullptr)
                   .setProperty ("view", sl.viewMode, nullptr)
+                  .setProperty ("tempo", sl.tempo.load(), nullptr)
+                  .setProperty ("sc", sl.sidechain.load(), nullptr)
+                  .setProperty ("scStereo", sl.sidechainStereo.load(), nullptr)
+                  .setProperty ("scRack", sl.sidechainRack.load(), nullptr)
                   .setProperty ("hiddenMeters", sl.hiddenMeters.joinIntoString ("\n"), nullptr);
                 rt.appendChild (st, nullptr);
             }
@@ -1907,6 +1939,9 @@ void Session::applyUndoState (const UndoState& u)
             sl.hiddenMeters.removeEmptyStrings();
             sl.hopCalls = juce::jmax (0, hopCalls);
             sl.hopPhase = hopPhase;
+            sl.tempo = st.hasProperty ("tempo") ? (int) st["tempo"] : -1;
+            r.setSidechain (s, st.hasProperty ("sc") ? (int) st["sc"] : -1, (bool) st["scStereo"],
+                            st.hasProperty ("scRack") ? (int) st["scRack"] : -1);   // the graph is rebuilt below
         }
     }
 
@@ -1916,7 +1951,7 @@ void Session::applyUndoState (const UndoState& u)
 
     scenes = u.scenes;
     currentScene = juce::jmin (u.currentScene, getNumScenes() - 1);
-    engine.updateLatencyCompensation();
+    engine.rebuildRouting();   // sidechain keys from racks (step 4), then latency
 
     dirty = true;
     undoCurrent = captureUndoState();

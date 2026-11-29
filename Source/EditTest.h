@@ -164,6 +164,18 @@ inline int runEditSelfTest()
     inBox->onChange();
     check (b.inputRackId < 0 && c.inputRackId < 0 && b.inputChannel < 0 && c.inputChannel < 0, "Alt input 'none': B and C");
 
+    // Shift alone does the same as Alt on IN (it used to change only the clicked rack)
+    setMods (shift);
+    inBox->setSelectedId (3000 + a.getId(), juce::dontSendNotification);
+    inBox->onChange();
+    check (b.inputRackId == a.getId() && c.inputRackId == a.getId() && d.inputRackId < 0, "Shift input 'from rack A': B and C chained to A");
+    paintAll();
+    inBox = dynamic_cast<juce::ComboBox*> (findChild (*rcB, [] (auto& ch) { return dynamic_cast<juce::ComboBox*> (&ch) != nullptr; }));
+    inBox->setSelectedId (1, juce::dontSendNotification);
+    inBox->onChange();
+    check (b.inputRackId < 0 && c.inputRackId < 0, "Shift input 'none': B and C");
+    setMods (alt);
+
     // --- consecutive from the picked channel, starting at the clicked rack (C), wrapping to B
     session.setConsecutiveOutputs ({ b.getId(), c.getId() }, true, 4, c.getId());
     check (c.outputChannel == 4 && b.outputChannel == 6 && c.stereoOutput && b.stereoOutput, "consecutive outputs from C at 5-6: C 5-6, B 7-8");
@@ -494,6 +506,46 @@ inline int runEditSelfTest()
                "Shift-click plugin power on B: off in B and C");
         mouse (*slotB, power, power, shift, 0);
         check (! b.getSlot (0).bypassed && ! c.getSlot (0).bypassed, "Shift-click again: back on");
+    }
+
+    // --- slot size handle: Alt = the same slot of the selected racks gets the same size,
+    //     Shift = the same ratio, plain = this rack only
+    if (slotB != nullptr)
+    {
+        auto* handle = findChild (*slotB, [] (auto& ch) { return ch.isVisible() && (ch.getWidth() == 5 || ch.getHeight() == 5); });
+        check (handle != nullptr, "found the slot size handle");
+
+        if (handle != nullptr)
+        {
+            b.getSlot (0).uiSize = c.getSlot (0).uiSize = a.getSlot (0).uiSize = 1.0f;
+            c.getSlot (0).uiSize = 0.5f;
+            const auto p0 = juce::Point<float> (2.0f, 2.0f);
+            const bool along = handle->getWidth() == 5;   // horizontal rack: drag right
+            const auto len = (float) (along ? slotB->getWidth() : slotB->getHeight());
+            const auto far = along ? p0.translated (len, 0.0f) : p0.translated (0.0f, len);   // twice as long
+
+            setMods (alt);
+            mouse (*handle, p0, p0, alt, 0);
+            mouse (*handle, far, p0, alt, 1);
+            mouse (*handle, far, p0, alt, 2);
+            check (std::abs (b.getSlot (0).uiSize - 2.0f) < 0.05f && std::abs (c.getSlot (0).uiSize - 2.0f) < 0.05f && a.getSlot (0).uiSize == 1.0f,
+                   "Alt-drag slot size on B: B and C slot 1 the same size (" + juce::String (b.getSlot (0).uiSize) + ", "
+                     + juce::String (c.getSlot (0).uiSize) + ")");
+
+            c.getSlot (0).uiSize = 0.5f;
+            b.getSlot (0).uiSize = 1.0f;
+            paintAll();
+            handle = findChild (*slotOf (*rcB, 0), [] (auto& ch) { return ch.isVisible() && (ch.getWidth() == 5 || ch.getHeight() == 5); });
+            setMods (shift);
+            mouse (*handle, p0, p0, shift, 0);
+            mouse (*handle, far, p0, shift, 1);
+            mouse (*handle, far, p0, shift, 2);
+            check (std::abs (c.getSlot (0).uiSize - 2.0f * 0.5f * b.getSlot (0).uiSize / 2.0f) < 0.05f && b.getSlot (0).uiSize > 1.5f,
+                   "Shift-drag slot size: C keeps its ratio (" + juce::String (c.getSlot (0).uiSize) + ")");
+            setMods ({});
+            a.getSlot (0).uiSize = b.getSlot (0).uiSize = c.getSlot (0).uiSize = 1.0f;
+            paintAll();
+        }
     }
 
     check (edit.linkedSlots (b, 0, shift, Link::plugin).size() == 1 && edit.linkedSlots (b, 0, shift, Link::mix).empty(),

@@ -522,7 +522,7 @@ void TopBar::paint (juce::Graphics& g)
             text << " \xc2\xb7 " << systemProblems;
         }
 
-        g.drawText (text, status, juce::Justification::centredLeft, true);
+        g.drawFittedText (text, status, juce::Justification::centredLeft, 1, 0.7f);   // smaller, never cut
     }
 
     // device info
@@ -807,7 +807,7 @@ void TopBar::resized()
             case itTempoWindow:     b.w = 64; break;
             case itMidi:            b.w = 64; break;
             case itTempos:          b.w = tempoMin; tempoBlock = &b; break;
-            case itDsp:             b.w = 64; b.floor = 52; b.maxExtra = 140; cpuBlock = &b; break;
+            case itDsp:             b.w = 108; b.floor = 98; b.maxExtra = 116; cpuBlock = &b; break;   // its texts always fit
             case itDevice:          b.w = 80; b.floor = 56; b.maxExtra = 100000; deviceBlock = &b; break;
             case itPluginsSettings: b.w = 80; break;
             case itView:            b.w = 62; break;
@@ -884,6 +884,7 @@ void TopBar::resized()
             b->w += amount;
             extra -= amount;
         };
+        give (cpuBlock, 62);   // first: "P-CORE WORKGROUP", dropout status with its time
         give (sceneBlock, extra / 2);
         give (sessionBlock, extra / 4);
         give (cpuBlock, extra / 3);

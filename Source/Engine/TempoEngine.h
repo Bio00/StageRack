@@ -111,7 +111,7 @@ public:
             within audioWindow); > 0 = if the audio keeps saying another tempo for this many seconds,
             the tempo goes back to the audio (the tap was a mistake). */
         int returnToAudioSec = 0;
-        float audioWindowPct = 4.0f;   // tolerance around your tempo inside which the audio fine-tunes it (1-25 %)
+        float audioWindowPct = 4.0f;   // tolerance around your tempo inside which the audio fine-tunes it (1-25 %; 0 = off: after a tap the audio never retunes it)
 
         // --- sending this tempo out (TempoOutput): to a lighting desk, video, another computer...
         int outWhat = outBeats;     // outBeats: every beat of the tempo; outTaps: only your taps, as you give them

@@ -719,12 +719,16 @@ public:
                 theme::setLight (light);
                 theme::LookAndFeel lnf;
                 juce::LookAndFeel::setDefaultLookAndFeel (&lnf);
-                TopBar bar (session);
-                bar.setBounds (0, 0, 1420, 106);
-                const auto img = bar.createComponentSnapshot (bar.getLocalBounds(), true, 1.0f);
-                juce::FileOutputStream out (dir.getChildFile (light ? "topbar-light.png" : "topbar-dark.png"));
-                out.setPosition (0); out.truncate();
-                juce::PNGImageFormat().writeImageToStream (img, out);
+                for (int width : { 1420, 1100, 900, 760 })   // narrow windows: the DSP block keeps its texts
+                {
+                    TopBar bar (session);
+                    bar.setBounds (0, 0, width, 106);
+                    const auto img = bar.createComponentSnapshot (bar.getLocalBounds(), true, 1.0f);
+                    juce::FileOutputStream out (dir.getChildFile ((light ? "topbar-light" : "topbar-dark")
+                                                                  + (width == 1420 ? juce::String() : "-" + juce::String (width)) + ".png"));
+                    out.setPosition (0); out.truncate();
+                    juce::PNGImageFormat().writeImageToStream (img, out);
+                }
                 juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
             }
 
