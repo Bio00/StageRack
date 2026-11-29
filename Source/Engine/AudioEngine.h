@@ -108,6 +108,10 @@ public:
     /** Zero-latency hop spreading (see HopAligner). */
     std::atomic<bool> hopAlignEnabled { true };
 
+    /** Whether an instance may be run to measure its hop (message thread). `fresh`: just
+        created, not run yet. Session asks PluginManager's per-type hop cache; unset = always. */
+    std::function<bool (const juce::AudioPluginInstance&, bool fresh)> mayMeasureHop;
+
     /** Aligns a new, prepared plugin before it is put in `rack` (message thread). */
     void alignNewPlugin (juce::AudioPluginInstance&, Rack&, int& hopCalls, int& hopPhase,
                         const Rack::Slot* replacing = nullptr,    // replacing: its phase does not count as used

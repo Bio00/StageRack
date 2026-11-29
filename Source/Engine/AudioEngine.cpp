@@ -882,6 +882,14 @@ void AudioEngine::alignAllRacks()
             if (slot.plugin == nullptr)
                 continue;
 
+            if (mayMeasureHop && ! mayMeasureHop (*slot.plugin, false))
+            {
+                slot.hopCalls = 0;
+                slot.hopPhase = -1;
+                slot.owed = 0;
+                continue;
+            }
+
             const auto res = HopAligner::detectAndAlign (*slot.plugin, blockSize,
                                                          [&] (int hop) { return choosePhase (hop, &slot, r); },
                                                          [] { return (juce::uint64) 0; });
@@ -902,6 +910,11 @@ void AudioEngine::alignNewPlugin (juce::AudioPluginInstance& p, Rack& rack, int&
     hopPhase = -1;
 
     if (! hopAlignEnabled)
+        return;
+
+    // A type with no hop (measured in a child process) is not run here: running a plugin on
+    // the message thread right after creating it crashed Shadow Hills (Plugin Alliance AU).
+    if (mayMeasureHop && ! mayMeasureHop (p, true))
         return;
 
     // The plugin goes live in the next callback (measured: a twin started exactly at
@@ -933,6 +946,14 @@ void AudioEngine::realignRack (Rack& rack)
 
             if (slot.plugin == nullptr)
                 continue;
+
+            if (mayMeasureHop && ! mayMeasureHop (*slot.plugin, false))
+            {
+                slot.hopCalls = 0;
+                slot.hopPhase = -1;
+                slot.owed = 0;
+                continue;
+            }
 
             const auto res = HopAligner::detectAndAlign (*slot.plugin, rack.getBlockSize(),
                                                          [&] (int hop) { return choosePhase (hop, &slot, &rack); },

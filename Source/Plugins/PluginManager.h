@@ -73,8 +73,30 @@ public:
     static int runLatencyProbeChild (const juce::StringArray& args);
     static constexpr const char* latencyArgument = "--probe-latency";
 
+    //==============================================================================
+    // Periodic hop (HopAligner) of each plugin type, measured in the same child process as the
+    // latency, before the first instance of the type is created in the app. Measuring the hop
+    // means running the plugin right after it is created, on the message thread: Shadow Hills
+    // (Plugin Alliance AU) crashed there while its own init thread was still running. Types
+    // with no hop are then never run that way, and a type that crashes the child never is.
+    static constexpr int hopUnknown = -1, hopFailed = -2;   // otherwise the hop in samples, 0 = none
+
+    /** Hop in samples, 0 (none), hopUnknown or hopFailed. Any thread. */
+    int getHopSamples (const juce::PluginDescription&) const;
+    /** Whether a freshly created instance may be run to measure its hop (any thread). */
+    bool mayMeasureNewInstance (const juce::PluginDescription& d) const   { const auto h = getHopSamples (d); return h > 0 || h == hopUnknown; }
+    /** Whether a running instance may be measured (only a type that crashed the probe may not). */
+    bool mayMeasureRunningInstance (const juce::PluginDescription& d) const { return getHopSamples (d) != hopFailed; }
+
 private:
     class LatencyProbe;
+    class HopProbe;
+    struct ProbeResult { float ms = -2.0f; int hop = -2; };
+    static std::unique_ptr<juce::ChildProcess> startProbeChild (const juce::PluginDescription&, const juce::File& in, const juce::File& out);
+    static ProbeResult readProbeResult (const juce::File& out);
+    void setHop (const juce::PluginDescription&, int samples);
+    void requestHopProbe (const juce::PluginDescription&, std::function<void()> then);
+    void createPluginNow (const juce::PluginDescription&, double sampleRate, int blockSize, Callback);
     void saveLatencies();
     void setLatency (const juce::PluginDescription&, float ms);
 
@@ -89,6 +111,9 @@ private:
     std::map<juce::String, float> latencies;   // createIdentifierString() -> ms
     bool latenciesDirty = false;
     std::unique_ptr<LatencyProbe> latencyProbe;
+    std::map<juce::String, int> hops;          // hopKey() -> samples / hopFailed
+    std::unique_ptr<HopProbe> hopProbe;
+    std::shared_ptr<bool> alive = std::make_shared<bool> (true);
 };
 
 } // namespace stagerack

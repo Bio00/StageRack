@@ -341,6 +341,17 @@ Session::Session (AudioEngine& e, PluginManager& p) : engine (e), plugins (p)
     engine.onProgramChange = [this] (int program) { recallScene (program); };
     engine.onSceneStep = [this] (int delta) { stepScene (delta); };
     respreader = std::make_unique<LiveRespreader> (*this);
+
+    engine.mayMeasureHop = [this] (const juce::AudioPluginInstance& p, bool fresh)
+    {
+        const auto d = p.getPluginDescription();
+        const bool may = fresh ? plugins.mayMeasureNewInstance (d) : plugins.mayMeasureRunningInstance (d);
+
+        if (std::getenv ("STAGERACK_LOG_ALIGN") != nullptr)
+            std::printf ("    [align] %s (%s): hop cache %d -> %s\n", d.name.toRawUTF8(), fresh ? "new" : "running",
+                         plugins.getHopSamples (d), may ? "measure" : "skip");
+        return may;
+    };
 }
 
 Session::~Session() = default;

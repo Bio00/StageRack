@@ -2,6 +2,11 @@
 
 Ogni versione ha la sua sezione `## versione — data`. L'app mostra queste note da sola dopo un aggiornamento (e dal menu StageRack → What's New...); `scripts/release.sh` usa la sezione della versione come note della release su GitHub.
 
+## 0.12.2-beta — 2026-11-29
+
+- **Crash all'inserimento di alcuni plugin** (es. Shadow Hills Mastering Compressor di Plugin Alliance): per trovare l'hop StageRack faceva girare ogni plugin subito dopo averlo creato, prima che il plugin avesse finito di prepararsi. Ora la **prima volta** che usi un tipo di plugin lo prova in un processo separato (0,1-2 s, una volta sola): i plugin senza hop non vengono più fatti girare così, e un plugin che crasha nella prova non fa cadere l'app (si inserisce lo stesso).
+- Lo spread dei plugin con hop (De-Feedback, EverClean, soothe3…) resta com'era.
+
 ## 0.12.1-beta — 2026-11-29
 
 - **Sidechain nella finestra del plugin**: per i plugin che lo hanno, la barra in cima alla finestra sceglie la chiave: un ingresso della scheda (mono o coppia stereo) oppure **l'uscita di un altro rack** (i rack che creerebbero un anello sono in grigio). Salvato con la sessione, annullabile.
