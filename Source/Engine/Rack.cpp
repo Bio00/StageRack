@@ -19,6 +19,18 @@ Rack::Rack (int uniqueId) : id (uniqueId)
     preBuffer.setSize (2, deviceBlockSize);
     preBuffer.clear();
     gain.reset (sampleRate, 0.02);
+
+    for (int i = 0; i < maxSlots; ++i)
+    {
+        playHeads[(size_t) i].rack = this;
+        playHeads[(size_t) i].slot = i;
+    }
+}
+
+int Rack::tempoOfSlot (int slot) const noexcept
+{
+    const auto own = juce::isPositiveAndBelow (slot, maxSlots) ? slots[(size_t) slot].tempo.load (std::memory_order_relaxed) : -1;
+    return own >= 0 ? own : tempoIndex.load (std::memory_order_relaxed);
 }
 
 Rack::~Rack()
@@ -27,7 +39,7 @@ Rack::~Rack()
 }
 
 //==============================================================================
-void Rack::configurePlugin (juce::AudioPluginInstance& p, double sr, int bs)
+void Rack::configurePlugin (juce::AudioPluginInstance& p, double sr, int bs, bool withSidechain)
 {
     p.disableNonMainBuses();
 
@@ -48,9 +60,35 @@ void Rack::configurePlugin (juce::AudioPluginInstance& p, double sr, int bs)
         if (! tryLayout (mono, stereo))
             tryLayout (mono, mono);
 
+    if (withSidechain && p.getBusCount (true) > 1)
+    {
+        for (const auto& set : { stereo, mono })
+        {
+            auto layout = p.getBusesLayout();
+            layout.inputBuses.getReference (1) = set;
+            if (p.checkBusesLayoutSupported (layout) && p.setBusesLayout (layout))
+                break;
+        }
+    }
+
     p.setProcessingPrecision (juce::AudioProcessor::singlePrecision);
     p.setRateAndBufferSizeDetails (sr, bs);
     p.prepareToPlay (sr, bs);
+}
+
+bool Rack::supportsSidechain (juce::AudioPluginInstance& p)
+{
+    if (p.getBusCount (true) < 2)
+        return false;
+
+    auto layout = p.getBusesLayout();
+    for (const auto& set : { juce::AudioChannelSet::stereo(), juce::AudioChannelSet::mono() })
+    {
+        layout.inputBuses.getReference (1) = set;
+        if (p.checkBusesLayoutSupported (layout))
+            return true;
+    }
+    return false;
 }
 
 static void updateSlotChannels (Rack::Slot& s)
@@ -58,20 +96,24 @@ static void updateSlotChannels (Rack::Slot& s)
     if (s.plugin == nullptr)
         return;
 
+    // main bus vs everything after it (the enabled aux input = sidechain)
+    const auto mainIns  = s.plugin->getBusCount (true) > 0 ? s.plugin->getChannelCountOfBus (true, 0) : 0;
+    const auto mainOuts = s.plugin->getBusCount (false) > 0 ? s.plugin->getChannelCountOfBus (false, 0) : 0;
     const auto ins  = s.plugin->getTotalNumInputChannels();
     const auto outs = s.plugin->getTotalNumOutputChannels();
 
     s.numChannels = juce::jmax (ins, outs, 1);
-    s.mono = (ins <= 1 && outs == 1);
+    s.mono = (mainIns <= 1 && mainOuts == 1);
+    s.scStart = mainIns;
+    s.scChannels = juce::jlimit (0, Rack::maxPluginChannels - mainIns, ins - mainIns);
 }
-
 juce::Optional<juce::AudioPlayHead::PositionInfo> Rack::TempoPlayHead::getPosition() const
 {
     const rt::HostScope host;   // called by the plugin, but this code is ours
-    if (rack.tempo == nullptr)
+    if (rack == nullptr || rack->tempo == nullptr)
         return {};
 
-    const auto& b = rack.tempo->getBlockInfo (rack.tempoIndex.load (std::memory_order_relaxed));
+    const auto& b = rack->tempo->getBlockInfo (rack->tempoOfSlot (slot));
     PositionInfo info;
     info.setBpm (b.bpm);
     info.setTimeSignature (TimeSignature { 4, 4 });
@@ -80,7 +122,7 @@ juce::Optional<juce::AudioPlayHead::PositionInfo> Rack::TempoPlayHead::getPositi
     info.setPpqPositionOfLastBarStart (bar * 4.0);
     info.setBarCount ((juce::int64) bar);
     info.setTimeInSamples (b.samplePos);
-    info.setTimeInSeconds ((double) b.samplePos / juce::jmax (1.0, rack.sampleRate));
+    info.setTimeInSeconds ((double) b.samplePos / juce::jmax (1.0, rack->sampleRate));
     info.setIsPlaying (true);   // a live rig always runs: synced plugins work without a transport
     if (b.hostTimeNs != 0)
         info.setHostTimeNs (b.hostTimeNs);
@@ -92,7 +134,7 @@ std::unique_ptr<juce::AudioPluginInstance> Rack::setPlugin (int slot, std::uniqu
     jassert (juce::isPositiveAndBelow (slot, maxSlots));
 
     if (p != nullptr)
-        p->setPlayHead (&playHead);
+        p->setPlayHead (headFor (slot));
 
     Slot temp;
     temp.au = auwg::Context (p.get());
@@ -107,6 +149,11 @@ std::unique_ptr<juce::AudioPluginInstance> Rack::setPlugin (int slot, std::uniqu
         s.au.swap (temp.au);
         s.numChannels = temp.numChannels;
         s.mono = temp.mono;
+        s.scStart = temp.scStart;
+        s.scChannels = temp.scChannels;
+        s.sidechain = -1;   // the caller sets it (Session); an enabled bus gets silence meanwhile
+        s.sidechainRack = -1;
+        s.sidechainStereo = false;
         s.bypassed = false;
         s.cpuMs = 0.0f;
         s.hopCalls = 0;
@@ -128,6 +175,7 @@ std::unique_ptr<juce::AudioPluginInstance> Rack::setPlugin (int slot, std::uniqu
         s.shownParams.clearQuick();
         s.paramsChosen = false;
         s.viewMode = defaultViewMode;
+        s.tempo = -1;
         s.hiddenMeters.clear();
     }
 
@@ -152,11 +200,24 @@ void Rack::moveSlot (int from, int to)
     a.au.swap (b.au);
     std::swap (a.numChannels, b.numChannels);
     std::swap (a.mono, b.mono);
+    std::swap (a.scStart, b.scStart);
+    std::swap (a.scChannels, b.scChannels);
+    {
+        const int sa = a.sidechain;  a.sidechain = b.sidechain.load();  b.sidechain = sa;
+        const int ra = a.sidechainRack;  a.sidechainRack = b.sidechainRack.load();  b.sidechainRack = ra;
+        std::swap (a.scSource, b.scSource);
+        const bool st = a.sidechainStereo;  a.sidechainStereo = b.sidechainStereo.load();  b.sidechainStereo = st;
+    }
     std::swap (a.shownParams, b.shownParams);
     std::swap (a.paramsChosen, b.paramsChosen);
     std::swap (a.uiSize, b.uiSize);
     std::swap (a.viewMode, b.viewMode);
     std::swap (a.hiddenMeters, b.hiddenMeters);
+    const int at = a.tempo;
+    a.tempo = b.tempo.load();
+    b.tempo = at;
+    if (a.plugin != nullptr) a.plugin->setPlayHead (headFor (from));   // the play head belongs to the slot
+    if (b.plugin != nullptr) b.plugin->setPlayHead (headFor (to));
     const int ah = a.hopCalls, ap = a.hopPhase;
     a.hopCalls = b.hopCalls.load();
     a.hopPhase = b.hopPhase.load();
@@ -211,7 +272,7 @@ bool Rack::beginHandover (int slot, std::unique_ptr<juce::AudioPluginInstance>& 
         || twin->getTotalNumOutputChannels() != s.plugin->getTotalNumOutputChannels())
         return false;
 
-    twin->setPlayHead (&playHead);
+    twin->setPlayHead (headFor (slot));
     s.twinHopCalls = hopCalls;
     s.twinHopPhase = hopPhase;
     s.twinWarmSamples = juce::jmax (0, warmSamples);
@@ -329,7 +390,7 @@ void Rack::prepare (double sr, int devBlock)
             if (s.plugin != nullptr)
             {
                 s.plugin->releaseResources();
-                configurePlugin (*s.plugin, sr, pluginBlockSize);
+                configurePlugin (*s.plugin, sr, pluginBlockSize, s.sidechain.load() >= 0);
                 updateSlotChannels (s);
                 s.hopCalls = 0;   // prepareToPlay reset its frame phase: the engine re-aligns
                 s.hopPhase = -1;
@@ -518,6 +579,73 @@ void Rack::processBypassTransition (Slot& s, juce::AudioBuffer<float>& view, int
     }
 }
 
+bool Rack::setSidechain (int slot, int channel, bool stereo, int sourceRackId)
+{
+    if (! juce::isPositiveAndBelow (slot, maxSlots))
+        return false;
+
+    auto& s = slots[(size_t) slot];
+    if (s.plugin == nullptr)
+        return false;
+
+    if (sourceRackId >= 0)
+        channel = -1;   // one key source: a rack wins
+    const bool want = channel >= 0 || sourceRackId >= 0;
+    bool ok = true;
+
+    if (want != (s.scChannels > 0))
+    {
+        // the bus layout changes: re-prepare it (the audio thread skips this rack meanwhile)
+        const juce::SpinLock::ScopedLockType sl (processLock);
+        dropTwin (s);
+        s.plugin->releaseResources();
+        configurePlugin (*s.plugin, sampleRate, pluginBlockSize, want);
+        updateSlotChannels (s);
+        s.hopCalls = 0;   // prepareToPlay reset its frame phase: the engine re-aligns
+        s.hopPhase = -1;
+        ok = ! want || s.scChannels > 0;
+    }
+
+    s.sidechainStereo = stereo;
+    s.sidechain = ok ? channel : -1;
+    s.sidechainRack = ok ? sourceRackId : -1;
+    return ok;
+}
+
+void Rack::feedSidechain (Slot& s, juce::AudioBuffer<float>& buf, int numSamples) noexcept
+{
+    if (s.scChannels <= 0 || s.scStart + s.scChannels > buf.getNumChannels())
+        return;
+
+    if (s.sidechainRack.load (std::memory_order_relaxed) >= 0)
+    {
+        // another rack's output (after its fader), from an earlier stage of this callback
+        auto* src = s.scSource;
+        for (int k = 0; k < s.scChannels; ++k)
+        {
+            if (src != nullptr && src->producedAudio())
+                buf.copyFrom (s.scStart + k, 0, src->getOutput(), juce::jmin (k, 1), 0, numSamples);
+            else
+                buf.clear (s.scStart + k, 0, numSamples);
+        }
+        return;
+    }
+
+    const int ch = s.sidechain.load (std::memory_order_relaxed);
+    const bool stereo = s.sidechainStereo.load (std::memory_order_relaxed);
+
+    for (int k = 0; k < s.scChannels; ++k)
+    {
+        // mono key on a stereo bus: both sides; stereo key on a mono bus: the left one
+        const int src = ch < 0 ? -1 : ch + (stereo ? juce::jmin (k, 1) : 0);
+
+        if (juce::isPositiveAndBelow (src, scNumInputs) && scInputs != nullptr && scInputs[src] != nullptr)
+            buf.copyFrom (s.scStart + k, 0, scInputs[src], numSamples);
+        else
+            buf.clear (s.scStart + k, 0, numSamples);   // off or missing input: silence, never the rack's audio
+    }
+}
+
 void Rack::processSlot (Slot& s, juce::AudioBuffer<float>& buf, int numSamples) noexcept
 {
     auto& p = *s.plugin;
@@ -528,7 +656,10 @@ void Rack::processSlot (Slot& s, juce::AudioBuffer<float>& buf, int numSamples) 
     for (int ch = 2; ch < n; ++ch)
         buf.clear (ch, 0, numSamples);
 
-    const int viewChannels = s.mono ? 1 : n;
+    // sidechain key into the aux bus (a mono plugin's sits on channel 1: R comes back below)
+    feedSidechain (s, buf, numSamples);
+
+    const int viewChannels = s.mono ? juce::jmax (1, s.scStart + s.scChannels) : n;
     juce::AudioBuffer<float> view (buf.getArrayOfWritePointers(), viewChannels, numSamples);
     const bool bypassedNow = s.bypassed.load (std::memory_order_relaxed);
     auto run = [&] (juce::AudioPluginInstance& inst, juce::AudioBuffer<float>& b) { callPlugin (s, inst, b, bypassedNow); };
@@ -816,8 +947,8 @@ void Rack::sumFeeds (int numSamples) noexcept
 
     for (auto& f : feeds)
     {
-        if (f.kind == 0)
-            continue;
+        if (f.kind == 0 || f.kind == 3)
+            continue;   // chain: read directly; sidechain key: the slot reads it
 
         auto& s = *f.src;
 
@@ -909,6 +1040,8 @@ void Rack::process (const float* const* deviceInputs, int numDeviceInputs, int n
     const auto t0 = juce::Time::getHighResolutionTicks();
     hasAudio = false;
     tempoTapValid = {};
+    scInputs = deviceInputs;
+    scNumInputs = numDeviceInputs;
 
     auto readInput = [&]
     {

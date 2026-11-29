@@ -672,11 +672,17 @@ public:
         afterTapBox.onChange = [this] { apply ([this] (auto& c) { c.returnToAudioSec = afterTapBox.getSelectedId() - 1; }); };
         addAndMakeVisible (afterTapBox);
 
+        windowBox.addItem ("Off (tap only)", offWindowId);   // after a tap the audio never retunes it
         for (auto pct : { 1, 2, 3, 4, 5, 6, 8, 10, 12, 15, 20, 25 })
             windowBox.addItem (juce::String::fromUTF8 ("\xc2\xb1") + juce::String (pct) + "%", pct);
         windowBox.setTooltip ("Tolerance: after your tap the audio may fine-tune the tempo only within this much of it "
-                              "(tempo decimals, beat on the drums). Further away it is ignored (or takes over after the time chosen beside).");
-        windowBox.onChange = [this] { apply ([this] (auto& c) { c.audioWindowPct = (float) windowBox.getSelectedId(); }); };
+                              "(tempo decimals, beat on the drums). Further away it is ignored (or takes over after the time chosen beside).\n"
+                              "Off: after a tap the audio does not touch the tempo at all.");
+        windowBox.onChange = [this]
+        {
+            const auto id = windowBox.getSelectedId();
+            apply ([id] (auto& c) { c.audioWindowPct = id == offWindowId ? 0.0f : (float) id; });
+        };
         addAndMakeVisible (windowBox);
 
         sendButton.setTooltip ("Send this tempo out: every beat or your taps, as a MIDI note / CC, MIDI clock and / or OSC "
@@ -843,7 +849,7 @@ public:
         afterTapBox.setSelectedId (c.returnToAudioSec + 1, juce::dontSendNotification);
         if (afterTapBox.getSelectedId() == 0) afterTapBox.setText ("After a tap: back after " + juce::String (c.returnToAudioSec) + " s", juce::dontSendNotification);
         afterTapBox.setEnabled (audio);
-        windowBox.setSelectedId (juce::roundToInt (c.audioWindowPct), juce::dontSendNotification);
+        windowBox.setSelectedId (c.audioWindowPct <= 0.0f ? offWindowId : juce::roundToInt (c.audioWindowPct), juce::dontSendNotification);
         if (windowBox.getSelectedId() == 0) windowBox.setText (juce::String::fromUTF8 ("\xc2\xb1") + juce::String (c.audioWindowPct, 1) + "%", juce::dontSendNotification);
         windowBox.setEnabled (audio);
 
@@ -1018,6 +1024,7 @@ private:
     TapButton tap;
     juce::TextButton halfButton, doubleButton { "x2" };
     juce::ComboBox followBox, tapValueBox, audioBox, modeBox, afterTapBox, windowBox;
+    static constexpr int offWindowId = 100;   // tolerance "Off" (ids are the percent otherwise)
     juce::TextButton sendButton;
     juce::String audioSignature;
     TempoEngine::AudioOpinion opinion;

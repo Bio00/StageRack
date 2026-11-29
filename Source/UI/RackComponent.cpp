@@ -14,6 +14,25 @@
 
 namespace stagerack
 {
+// STAGERACK_PAINT_STATS=1: rack / slot paint calls and painted area per second (UI cost tests)
+namespace paintstats
+{
+    inline int rackCalls = 0, slotCalls = 0, knobCalls = 0;
+    inline double rackArea = 0, slotArea = 0;
+    inline void note (int& calls, double* area, juce::Graphics& g)
+    {
+        ++calls;
+        if (area != nullptr) { const auto c = g.getClipBounds(); *area += (double) c.getWidth() * c.getHeight(); }
+    }
+}
+void dumpPaintStats()
+{
+    using namespace paintstats;
+    std::printf ("[paint] rack %d (%.0f kpx)  slot %d (%.0f kpx)  knob %d\n", rackCalls, rackArea / 1000, slotCalls, slotArea / 1000, knobCalls);
+    std::fflush (stdout);
+    rackCalls = slotCalls = knobCalls = 0; rackArea = slotArea = 0;
+}
+
 
 static juce::String shortFormat (const juce::String& f)
 {
@@ -498,6 +517,7 @@ public:
 
     void paint (juce::Graphics& g) override
     {
+        paintstats::note (paintstats::slotCalls, &paintstats::slotArea, g);
         auto b = getLocalBounds().toFloat().reduced (2.0f);
         auto* p = rack.getPlugin (index);
         const auto& sl = rack.getSlot (index);
@@ -827,16 +847,31 @@ private:
 
         void mouseExit (const juce::MouseEvent&) override { repaint(); }
 
-        void mouseDown (const juce::MouseEvent&) override
+        void mouseDown (const juce::MouseEvent& e) override
         {
             startSize = owner.rack.getSlot (owner.index).uiSize;
             startLength = (float) juce::jmax (1, owner.vertical ? owner.getHeight() : owner.getWidth());
+            relative = e.mods.isShiftDown() && ! e.mods.isAltDown();
+            others.clear();
+
+            for (auto* rc : linkedRacks (e.mods))
+                others.push_back ({ rc, rc->getRack().getSlot (owner.index).uiSize });
         }
 
         void mouseDrag (const juce::MouseEvent& e) override
         {
             const auto delta = (float) (owner.vertical ? e.getDistanceFromDragStartY() : e.getDistanceFromDragStartX());
-            owner.rack.getSlot (owner.index).uiSize = juce::jlimit (0.4f, 6.0f, startSize * (startLength + delta) / startLength);
+            const auto size = juce::jlimit (0.4f, 6.0f, startSize * (startLength + delta) / startLength);
+            owner.rack.getSlot (owner.index).uiSize = size;
+
+            // Alt: the same slot of the selected racks takes the same size; Shift: the same ratio
+            for (auto& [rc, start] : others)
+                if (rc != nullptr)
+                {
+                    rc->getRack().getSlot (owner.index).uiSize = relative ? juce::jlimit (0.4f, 6.0f, start * size / juce::jmax (0.01f, startSize)) : size;
+                    rc->resized();
+                    rc->repaint();
+                }
 
             if (owner.onSlotResized)
                 owner.onSlotResized();
@@ -844,14 +879,38 @@ private:
 
         void mouseUp (const juce::MouseEvent&) override { owner.session.markDirty(); }
 
-        void mouseDoubleClick (const juce::MouseEvent&) override
+        void mouseDoubleClick (const juce::MouseEvent& e) override
         {
             owner.rack.getSlot (owner.index).uiSize = 1.0f;
+
+            for (auto* rc : linkedRacks (e.mods))   // Alt / Shift: all of them back to the default size
+            {
+                rc->getRack().getSlot (owner.index).uiSize = 1.0f;
+                rc->resized();
+                rc->repaint();
+            }
 
             if (owner.onSlotResized)
                 owner.onSlotResized();
 
             owner.session.markDirty();
+        }
+
+        /** Alt or Shift: the other selected racks (the one dragged doesn't need to be selected). */
+        std::vector<RackComponent*> linkedRacks (const juce::ModifierKeys& mods) const
+        {
+            std::vector<RackComponent*> result;
+            auto* mine = owner.findParentComponentOfClass<RackComponent>();
+            auto* parent = mine != nullptr ? mine->getParentComponent() : nullptr;
+
+            if (parent == nullptr || ! (mods.isAltDown() || mods.isShiftDown()))
+                return result;
+
+            for (auto id : owner.edit.targetRacks())
+                for (auto* c : parent->getChildren())
+                    if (auto* rc = dynamic_cast<RackComponent*> (c); rc != nullptr && rc != mine && rc->getRack().getId() == id)
+                        result.push_back (rc);
+            return result;
         }
 
         void paint (juce::Graphics& g) override
@@ -866,6 +925,8 @@ private:
     private:
         SlotComponent& owner;
         float startSize = 1.0f, startLength = 1.0f;
+        bool relative = false;
+        std::vector<std::pair<juce::Component::SafePointer<RackComponent>, float>> others;   // resized together: size at mouse-down
     };
 
     /** Slots of the thinnest racks: two-line name, short footer. */
@@ -1541,15 +1602,96 @@ private:
 };
 
 //==============================================================================
+/** The rack's cached picture, like JUCE's StandardCachedComponentImage but each changed area
+    is redrawn on its own. JUCE redraws all of them in one pass, and with CoreGraphics the clip
+    of that pass is their bounding box: the IN meter (left) and OUT meter (right) of a
+    horizontal rack, or the automix bar (top) and automix meter (bottom) of a vertical one,
+    made every slot of every rack repaint 30 times a second (measured: 20 racks, 20-26
+    Mpx/s against 3.5). */
+struct RackCachedImage final : juce::CachedComponentImage
+{
+    explicit RackCachedImage (juce::Component& c) noexcept : owner (c) {}
+
+    void paint (juce::Graphics& g) override
+    {
+        scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+        const auto compBounds = owner.getLocalBounds();
+        const auto imageBounds = compBounds * scale;
+
+        if (image.isNull() || image.getBounds() != imageBounds)
+        {
+            auto tempImageType = g.getInternalContext().getPreferredImageTypeForTemporaryImages();
+            image = juce::Image (owner.isOpaque() ? juce::Image::RGB : juce::Image::ARGB,
+                                 juce::jmax (1, imageBounds.getWidth()), juce::jmax (1, imageBounds.getHeight()),
+                                 ! owner.isOpaque(), *tempImageType);
+            image.setBackupEnabled (false);
+            validArea.clear();
+        }
+
+        if (auto ptr = image.getPixelData())
+            if (auto* extensions = ptr->getBackupExtensions())
+                if (extensions->needsBackup() && ! extensions->canBackup())
+                    validArea.clear();
+
+        if (! validArea.containsRectangle (compBounds))
+        {
+            juce::RectangleList<int> dirty (compBounds);
+            for (auto& v : validArea)
+                dirty.subtract (v);
+            dirty.consolidate();
+
+            if (dirty.getNumRectangles() > 16)   // many scattered bits: one pass is cheaper
+                dirty = juce::RectangleList<int> (dirty.getBounds());
+
+            juce::Graphics imG (image);
+            auto& lg = imG.getInternalContext();
+            lg.addTransform (juce::AffineTransform::scale (scale));
+
+            for (auto r : dirty)
+            {
+                lg.saveState();
+                lg.clipToRectangle (r);
+
+                if (! owner.isOpaque())
+                {
+                    lg.setFill (juce::Colours::transparentBlack);
+                    lg.fillRect (r, true);
+                    lg.setFill (juce::Colours::black);
+                }
+
+                owner.paintEntireComponent (imG, true);
+                lg.restoreState();
+            }
+        }
+
+        validArea = compBounds;
+
+        g.setColour (juce::Colours::black.withAlpha (owner.getAlpha()));
+        g.drawImageTransformed (image, juce::AffineTransform::scale ((float) compBounds.getWidth()  / (float) imageBounds.getWidth(),
+                                                                     (float) compBounds.getHeight() / (float) imageBounds.getHeight()), false);
+    }
+
+    bool invalidateAll() override                                { validArea.clear(); return true; }
+    bool invalidate (const juce::Rectangle<int>& area) override  { validArea.subtract (area); return true; }
+    void releaseResources() override                             { image = juce::Image(); }
+
+private:
+    juce::Component& owner;
+    juce::Image image;
+    juce::RectangleList<int> validArea;
+    float scale = 1.0f;
+};
+
+//==============================================================================
 RackComponent::RackComponent (Session& s, EditController& e, Rack& r, int i)
     : session (s), edit (e), rack (r), index (i), sendsPanel (s, e, r)
 {
     // scrolling the racks only moves cached pictures of them: no full redraw of every rack at
     // every pixel (meters and values still redraw just their own small areas)
-    setBufferedToImage (true);
+    setCachedComponentImage (new RackCachedImage (*this));
 
     // plugins and sends live in viewports: what does not fit scrolls (wheel / two fingers)
-    for (auto* vp : { &slotView, &sendsView })
+    for (auto* vp : { static_cast<juce::Viewport*> (&slotView), &sendsView })
     {
         vp->setScrollBarThickness (5);
         vp->setScrollOnDragMode (juce::Viewport::ScrollOnDragMode::never);
@@ -1576,10 +1718,13 @@ RackComponent::RackComponent (Session& s, EditController& e, Rack& r, int i)
 
     // Alt while picking = same routing on all selected racks;
     // Alt+Shift (or Alt+Cmd) = consecutive channels from the picked one, starting at this rack.
+    inputBox.addMouseListener (&inputMods, true);
+    outputBox.addMouseListener (&outputMods, true);
+
     inputBox.onChange = [this]
     {
         const auto id = inputBox.getSelectedId();
-        const auto mods = juce::ModifierKeys::getCurrentModifiers();
+        const auto mods = inputMods.take();   // held when opening or when picking
         const auto linked = edit.linkedRacks (rack, mods, EditController::Link::routing);
         auto& engine = session.getEngine();
 
@@ -1601,7 +1746,8 @@ RackComponent::RackComponent (Session& s, EditController& e, Rack& r, int i)
         const int ch = id == 1 ? -1 : (id >= 2000 ? id - 2000 : id - 1000);
         const bool stereo = id >= 1000 && id < 2000;
 
-        if (! linked.isEmpty() && ch >= 0 && (mods.isShiftDown() || mods.isCommandDown()))
+        // Shift alone = same channel on all selected; Alt+Shift / Alt+Cmd = consecutive
+        if (! linked.isEmpty() && ch >= 0 && mods.isAltDown() && (mods.isShiftDown() || mods.isCommandDown()))
         {
             session.setConsecutiveInputs (edit.targetRacks(), stereo, ch, rack.getId());
             return;
@@ -1624,7 +1770,7 @@ RackComponent::RackComponent (Session& s, EditController& e, Rack& r, int i)
     outputBox.onChange = [this]
     {
         const auto id = outputBox.getSelectedId();
-        const auto mods = juce::ModifierKeys::getCurrentModifiers();
+        const auto mods = outputMods.take();   // held when opening or when picking
         const auto linked = edit.linkedRacks (rack, mods, EditController::Link::routing);
         auto& engine = session.getEngine();
 
@@ -1651,7 +1797,8 @@ RackComponent::RackComponent (Session& s, EditController& e, Rack& r, int i)
         const int ch = id == 1 ? -1 : (id >= 2000 ? id - 2000 : id - 1000);
         const bool stereo = id < 2000;
 
-        if (! linked.isEmpty() && ch >= 0 && (mods.isShiftDown() || mods.isCommandDown()))
+        // Shift alone = same channel on all selected; Alt+Shift / Alt+Cmd = consecutive
+        if (! linked.isEmpty() && ch >= 0 && mods.isAltDown() && (mods.isShiftDown() || mods.isCommandDown()))
         {
             session.setConsecutiveOutputs (edit.targetRacks(), stereo, ch, rack.getId());
             return;
@@ -1755,7 +1902,7 @@ RackComponent::RackComponent (Session& s, EditController& e, Rack& r, int i)
     gain.setTooltip ("Output gain, after the plugins  (Alt: same on all selected racks, Alt+Shift: relative)");
     inputGain.setTooltip ("Input gain, before the plugins (" + juce::String ((int) Rack::minInputGainDb) + ".. +"
                           + juce::String ((int) Rack::maxInputGainDb) + " dB, double-click = 0)  (Alt: same on all selected racks, Alt+Shift: relative)");
-    inputBox.setTooltip ("Input  (Alt: same on all selected, Alt+Shift: consecutive from here)");
+    inputBox.setTooltip ("Input  (Alt or Shift: same on all selected, Alt+Shift: consecutive from here)");
     outputBox.onPopup = [this] { showOutputMenu(); };
 
     infoLabel.setFont (theme::font (10.5f));
@@ -1797,6 +1944,8 @@ void RackComponent::lookAndFeelChanged()
 RackComponent::~RackComponent()
 {
     nameLabel.removeMouseListener (this);
+    inputBox.removeMouseListener (&inputMods);
+    outputBox.removeMouseListener (&outputMods);
 }
 
 int RackComponent::getPreferredLength() const
@@ -1950,7 +2099,7 @@ void RackComponent::fillRoutingBoxes()
         outputBox.setText (outputBox.getText() + (tinyRouting ? " +" : "  +") + juce::String (extras), juce::dontSendNotification);
 
     outputBox.setTooltip ((extras > 0 ? "Outputs: " + dests.joinIntoString (", ") + "\n" : juce::String())
-                          + "Click: main output (Alt: same on all selected, Alt+Shift: consecutive from here)\n"
+                          + "Click: main output (Alt or Shift: same on all selected, Alt+Shift: consecutive from here)\n"
                             "Cmd-click (or Ctrl-click): add / remove more outputs");
 }
 
@@ -2292,6 +2441,7 @@ void RackComponent::setVertical (bool shouldBeVertical)
 
 void RackComponent::paint (juce::Graphics& g)
 {
+    paintstats::note (paintstats::rackCalls, &paintstats::rackArea, g);
     auto b = getLocalBounds().toFloat().reduced (vertical ? 2.0f : 0.0f, vertical ? 0.0f : 2.0f);
     const bool active = ! rack.muted.load() && ! rack.bypassed.load();
     const bool selected = edit.isRackSelected (rack.getId());
@@ -3088,6 +3238,7 @@ void RackComponent::layoutSlots (juce::Rectangle<int> area)
 
     slotView.setBounds (area);
     slotView.setScrollBarsShown (vertical && scrolls, ! vertical && scrolls, vertical, ! vertical);
+    slotView.alongX = ! vertical;
 
     const auto across = vertical ? area.getWidth() - (scrolls ? sb + 1 : 0) : area.getHeight() - (scrolls ? sb + 1 : 0);
     slotHolder.setSize (vertical ? across : contentLength, vertical ? contentLength : across);

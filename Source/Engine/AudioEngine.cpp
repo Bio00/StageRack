@@ -398,7 +398,7 @@ bool AudioEngine::feedsInto (const Rack& upstream, const Rack& rack) const
 
         for (const auto& f : r->feeds)
         {
-            if (! r->feedIsOn (f))
+            if (f.kind != 3 && ! r->feedIsOn (f))   // a sidechain key also orders the racks
                 continue;
             if (f.src == &upstream)
                 return true;
@@ -428,6 +428,16 @@ bool AudioEngine::setRackInputSource (Rack& rack, int sourceRackId)
     rebuildGraph();
     updateLatencyCompensation();
     return true;
+}
+
+bool AudioEngine::setSidechain (Rack& rack, int slot, int channel, bool stereo, int sourceRackId)
+{
+    if (sourceRackId >= 0 && (sourceRackId == rack.getId() || findRack (sourceRackId) == nullptr || wouldCreateCycle (rack, sourceRackId)))
+        return false;
+
+    const bool ok = rack.setSidechain (slot, channel, stereo, sourceRackId);
+    rebuildGraph();
+    return ok;
 }
 
 void AudioEngine::setRoutingEnabled (bool on)
@@ -610,6 +620,8 @@ void AudioEngine::applyGraphLocked (GraphPlan& plan) noexcept
 
         std::swap (r.feeds, n.feeds);
         r.sourceRack = n.sourceRack;
+        for (int k = 0; k < Rack::maxSlots; ++k)
+            r.getSlot (k).scSource = n.scSources[(size_t) k];
         r.outBusRack = n.outBusRack;
         r.outToBus = n.outToBus;
         r.feedsABus = n.feedsABus;
@@ -697,6 +709,13 @@ AudioEngine::GraphPlan AudioEngine::planGraph (const std::vector<Rack*>& list) c
         if (! node (r).isActiveBus && r->inputRackId.load() >= 0)
             if (auto* src = find (r->inputRackId.load()); src != nullptr && addFeed (src, r, 0, -1))
                 node (r).sourceRack = src;
+
+    // 1b. sidechain keys from other racks: the source runs in an earlier stage (loop = no key)
+    for (auto* r : list)
+        for (int k = 0; k < Rack::maxSlots; ++k)
+            if (const auto id = r->getSlot (k).sidechainRack.load(); id >= 0 && r->getPlugin (k) != nullptr)
+                if (auto* src = find (id); src != nullptr && addFeed (src, r, 3, k))
+                    node (r).scSources[(size_t) k] = src;
 
     // 2. outputs routed into buses (missing bus or loop = silent, never the device by surprise)
     if (routing)
@@ -1330,7 +1349,7 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputs, 
     // Adaptive fan-out: waking worker threads costs a few microseconds, so with a light
     // load it is cheaper to stay on the IO thread. The decision follows the *peak* load of
     // the last seconds (live audio is about the worst block, e.g. FFT plugins), with hysteresis.
-    if (forceParallel)
+    if (forceParallel.load (std::memory_order_relaxed))
     {
         parallelMode.store (true, std::memory_order_relaxed);
     }

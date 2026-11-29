@@ -32,7 +32,7 @@ public:
 
     /** What an edit touches, for linking:
         mix     = gain, M/S/B, plugin parameters/view: Alt on a selected rack, or its active edit group;
-        routing = IN/OUT: Alt on a selected rack only (a group never re-routes);
+        routing = IN/OUT: Alt or Shift on a selected rack only (a group never re-routes);
         plugin  = insert/remove/on-off: Alt or Shift on a selected rack, or its active edit group. */
     enum class Link { mix, routing, plugin };
 

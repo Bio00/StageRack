@@ -52,6 +52,9 @@ public:
         false) if it would create a loop. Zero latency: the source runs in an earlier stage
         of the same callback. */
     bool setRackInputSource (Rack&, int sourceRackId);
+    /** Sidechain of a plugin: device input channel, or another rack's output (sourceRackId,
+        refused if it would make a loop), or off (-1, -1). Rebuilds the graph. */
+    bool setSidechain (Rack&, int slot, int channel, bool stereo, int sourceRackId);
     bool wouldCreateCycle (const Rack&, int sourceRackId) const;
 
     //==============================================================================
@@ -190,7 +193,7 @@ public:
     /** Racks whose plugins do their hop in this callback are handed to the cores first
         (a heavy rack picked up last makes the callback = light work + hop). */
     static inline std::atomic<bool> hopFirstOrder { true };
-    bool forceParallel = false;                              // disables the adaptive mode (benchmarks)
+    std::atomic<bool> forceParallel { false };               // always parallel: no adaptive mode (SETTINGS "Force multicore", benchmarks)
 
     /** Called on the message thread on MIDI program change (0-based) or the next/prev CCs. */
     std::function<void (int program)> onProgramChange;
@@ -244,6 +247,7 @@ private:
             std::vector<Rack::Feed> feeds;
             Rack* sourceRack = nullptr;
             Rack* outBusRack = nullptr;
+            std::array<Rack*, Rack::maxSlots> scSources {};
             bool outToBus = false, feedsABus = false, isActiveBus = false;
             int stage = -1;
             juce::uint32 sendAllowed = 0;
