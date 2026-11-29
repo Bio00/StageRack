@@ -2,6 +2,7 @@
 #include "Sandbox/SandboxedPlugin.h"
 #include "CLAPPluginFormat.h"
 #include "../Engine/Rack.h"
+#include "../Engine/HopAligner.h"
 #include <sys/sysctl.h>
 
 namespace stagerack
@@ -14,6 +15,13 @@ static bool isRunningUnderRosetta()
     int translated = 0;
     size_t size = sizeof (translated);
     return sysctlbyname ("sysctl.proc_translated", &translated, &size, nullptr, 0) == 0 && translated == 1;
+}
+
+/** The hop belongs to the plugin type: the same key for the scanned description and for the
+    one an instance reports (their identifier strings can differ). */
+static juce::String hopKey (const juce::PluginDescription& d)
+{
+    return d.pluginFormatName + "|" + d.manufacturerName + "|" + d.name;
 }
 
 //==============================================================================
@@ -106,12 +114,19 @@ PluginManager::PluginManager()
 
     if (auto xml = juce::parseXML (getDataDirectory().getChildFile ("latency.xml")))
         for (auto* e : xml->getChildIterator())
-            latencies[e->getStringAttribute ("id")] = (float) e->getDoubleAttribute ("ms", latencyUnknown);
+        {
+            if (e->hasTagName ("H"))
+                hops[e->getStringAttribute ("type")] = e->getIntAttribute ("hop", hopUnknown);
+            else
+                latencies[e->getStringAttribute ("id")] = (float) e->getDoubleAttribute ("ms", latencyUnknown);
+        }
 }
 
 PluginManager::~PluginManager()
 {
+    *alive = false;
     stopLatencyProbe();
+    hopProbe = nullptr;
     knownList.removeChangeListener (this);
     saveList();
     saveLatencies();
@@ -120,6 +135,7 @@ PluginManager::~PluginManager()
 void PluginManager::saveAll()
 {
     stopLatencyProbe();
+    hopProbe = nullptr;   // quitting: creations still waiting for it are dropped
     saveList();
     saveLatencies();
     settings->saveIfNeeded();
@@ -178,6 +194,24 @@ void PluginManager::saveList()
 }
 
 void PluginManager::createPlugin (const juce::PluginDescription& desc, double sampleRate, int blockSize, Callback cb)
+{
+    // First instance of this type: its hop is measured in a child process before the app
+    // creates (and runs) one. A few seconds, once per plugin type.
+    if (getHopSamples (desc) == hopUnknown)
+    {
+        std::weak_ptr<bool> weakAlive = alive;
+        requestHopProbe (desc, [this, weakAlive, desc, sampleRate, blockSize, cb = std::move (cb)]() mutable
+        {
+            if (auto a = weakAlive.lock(); a != nullptr && *a)
+                createPluginNow (desc, sampleRate, blockSize, std::move (cb));
+        });
+        return;
+    }
+
+    createPluginNow (desc, sampleRate, blockSize, std::move (cb));
+}
+
+void PluginManager::createPluginNow (const juce::PluginDescription& desc, double sampleRate, int blockSize, Callback cb)
 {
     if (isolatePlugins.load())
     {
@@ -244,7 +278,6 @@ public:
         std::vector<Job> running;
         constexpr int parallel = 3;
         constexpr juce::uint32 timeoutMs = 30000;
-        const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
         int next = 0;
 
         while (! threadShouldExit() && (next < pending.size() || ! running.empty()))
@@ -255,19 +288,9 @@ public:
                 job.desc = pending[next++];
                 job.in = std::make_unique<juce::TemporaryFile> (".xml");
                 job.out = std::make_unique<juce::TemporaryFile> (".xml");
-                job.desc.createXml()->writeTo (job.in->getFile());
-                job.child = std::make_unique<juce::ChildProcess>();
+                job.child = startProbeChild (job.desc, job.in->getFile(), job.out->getFile());
 
-                juce::StringArray args { exe.getFullPathName(), latencyArgument,
-                                         job.in->getFile().getFullPathName(), job.out->getFile().getFullPathName() };
-
-                if (isRunningUnderRosetta())
-                {
-                    args.insert (0, "-x86_64");
-                    args.insert (0, "/usr/bin/arch");
-                }
-
-                if (! job.child->start (args, 0))
+                if (job.child == nullptr)
                 {
                     owner.setLatency (job.desc, latencyFailed);
                     ++done;
@@ -291,12 +314,9 @@ public:
                 if (timedOut)
                     it->child->kill();
 
-                float ms = latencyFailed;
-
-                if (auto xml = juce::parseXML (it->out->getFile()); xml != nullptr && xml->hasTagName ("LATENCY"))
-                    ms = (float) (1000.0 * xml->getIntAttribute ("samples") / juce::jmax (1.0, xml->getDoubleAttribute ("rate", 48000.0)));
-
-                owner.setLatency (it->desc, ms);
+                const auto result = readProbeResult (it->out->getFile());
+                owner.setLatency (it->desc, result.ms);
+                owner.setHop (it->desc, result.hop);
                 ++done;
                 it = running.erase (it);
             }
@@ -314,6 +334,208 @@ private:
     PluginManager& owner;
     juce::Array<juce::PluginDescription> pending;
 };
+
+std::unique_ptr<juce::ChildProcess> PluginManager::startProbeChild (const juce::PluginDescription& desc,
+                                                                    const juce::File& in, const juce::File& out)
+{
+    desc.createXml()->writeTo (in);
+    const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    juce::StringArray args { exe.getFullPathName(), latencyArgument, in.getFullPathName(), out.getFullPathName() };
+
+    if (isRunningUnderRosetta())
+    {
+        args.insert (0, "-x86_64");
+        args.insert (0, "/usr/bin/arch");
+    }
+
+    auto child = std::make_unique<juce::ChildProcess>();
+    return child->start (args, 0) ? std::move (child) : nullptr;
+}
+
+PluginManager::ProbeResult PluginManager::readProbeResult (const juce::File& out)
+{
+    ProbeResult r { latencyFailed, hopFailed };   // no file: the child crashed, hung or could not load it
+
+    if (auto xml = juce::parseXML (out); xml != nullptr && xml->hasTagName ("LATENCY"))
+    {
+        r.ms = (float) (1000.0 * xml->getIntAttribute ("samples") / juce::jmax (1.0, xml->getDoubleAttribute ("rate", 48000.0)));
+        r.hop = xml->getIntAttribute ("hop", hopFailed);
+    }
+
+    return r;
+}
+
+//==============================================================================
+/** Background thread: measures the hop of plugin types the app is about to create for the
+    first time, in "--probe-latency" children (a few at a time), then lets their creation go on
+    (message thread). Requests for a type already being measured wait for the same child. */
+class PluginManager::HopProbe final : public juce::Thread
+{
+public:
+    explicit HopProbe (PluginManager& o) : juce::Thread ("Hop probe"), owner (o) { startThread (juce::Thread::Priority::normal); }
+
+    ~HopProbe() override
+    {
+        signalThreadShouldExit();
+        wake.signal();
+        stopThread (4000);
+    }
+
+    /** Message thread. `then` runs on the message thread once the type's hop is known. */
+    void request (const juce::PluginDescription& d, std::function<void()> then)
+    {
+        {
+            const juce::ScopedLock sl (lock);
+            auto& waiting = waiters[hopKey (d)];
+            waiting.push_back (std::move (then));
+
+            if (waiting.size() == 1)
+                queue.add (d);
+        }
+
+        wake.signal();
+    }
+
+    void run() override
+    {
+        struct Job
+        {
+            juce::PluginDescription desc;
+            std::unique_ptr<juce::ChildProcess> child;
+            std::unique_ptr<juce::TemporaryFile> in, out;
+            juce::uint32 start = 0;
+        };
+
+        std::vector<Job> running;
+        constexpr int parallel = 3;
+        constexpr juce::uint32 timeoutMs = 20000;
+
+        while (! threadShouldExit())
+        {
+            for (;;)
+            {
+                juce::PluginDescription d;
+
+                {
+                    const juce::ScopedLock sl (lock);
+                    if ((int) running.size() >= parallel || queue.isEmpty())
+                        break;
+                    d = queue.removeAndReturn (0);
+                }
+
+                Job job;
+                job.desc = d;
+                job.in = std::make_unique<juce::TemporaryFile> (".xml");
+                job.out = std::make_unique<juce::TemporaryFile> (".xml");
+                job.child = startProbeChild (d, job.in->getFile(), job.out->getFile());
+                job.start = juce::Time::getMillisecondCounter();
+
+                if (job.child == nullptr)
+                    finish (d, { latencyFailed, hopFailed });
+                else
+                    running.push_back (std::move (job));
+            }
+
+            for (auto it = running.begin(); it != running.end();)
+            {
+                const bool timedOut = juce::Time::getMillisecondCounter() - it->start > timeoutMs;
+
+                if (it->child->isRunning() && ! timedOut)
+                {
+                    ++it;
+                    continue;
+                }
+
+                if (timedOut)
+                    it->child->kill();
+
+                finish (it->desc, readProbeResult (it->out->getFile()));
+                it = running.erase (it);
+            }
+
+            if (running.empty())
+                wake.wait (-1);
+            else
+                wait (20);
+        }
+
+        for (auto& j : running)
+            j.child->kill();
+    }
+
+private:
+    void finish (const juce::PluginDescription& d, ProbeResult r)
+    {
+        owner.setHop (d, r.hop);
+
+        if (r.ms >= 0.0f && owner.getLatencyMs (d) == latencyUnknown)
+            owner.setLatency (d, r.ms);
+
+        if (std::getenv ("STAGERACK_LOG_ALIGN") != nullptr)
+            std::printf ("    [hop probe] %s: hop %d samples\n", d.name.toRawUTF8(), r.hop);
+
+        std::vector<std::function<void()>> then;
+
+        {
+            const juce::ScopedLock sl (lock);
+            if (auto it = waiters.find (hopKey (d)); it != waiters.end())
+            {
+                then = std::move (it->second);
+                waiters.erase (it);
+            }
+        }
+
+        std::weak_ptr<bool> weakAlive = owner.alive;
+        auto* o = &owner;
+        juce::MessageManager::callAsync ([o, weakAlive, fns = std::move (then)]
+        {
+            auto a = weakAlive.lock();
+            if (a == nullptr || ! *a)
+                return;
+
+            o->saveLatencies();
+
+            for (auto& f : fns)
+                f();
+        });
+    }
+
+    PluginManager& owner;
+    juce::CriticalSection lock;
+    juce::Array<juce::PluginDescription> queue;
+    std::map<juce::String, std::vector<std::function<void()>>> waiters;
+    juce::WaitableEvent wake;
+};
+
+void PluginManager::requestHopProbe (const juce::PluginDescription& d, std::function<void()> then)
+{
+    if (hopProbe == nullptr)
+        hopProbe = std::make_unique<HopProbe> (*this);
+
+    hopProbe->request (d, std::move (then));
+}
+
+int PluginManager::getHopSamples (const juce::PluginDescription& d) const
+{
+    const juce::ScopedLock sl (latencyLock);
+    const auto it = hops.find (hopKey (d));
+    return it != hops.end() ? it->second : hopUnknown;
+}
+
+void PluginManager::setHop (const juce::PluginDescription& d, int samples)
+{
+    if (samples == hopUnknown)
+        return;
+
+    const juce::ScopedLock sl (latencyLock);
+    auto& v = hops[hopKey (d)];
+
+    if (v != samples)
+    {
+        v = samples;
+        latenciesDirty = true;
+    }
+}
 
 float PluginManager::getLatencyMs (const juce::PluginDescription& d) const
 {
@@ -363,6 +585,13 @@ void PluginManager::saveLatencies()
             auto* e = root.createNewChildElement ("P");
             e->setAttribute ("id", id);
             e->setAttribute ("ms", ms);
+        }
+
+        for (auto& [type, hop] : hops)
+        {
+            auto* e = root.createNewChildElement ("H");
+            e->setAttribute ("type", type);
+            e->setAttribute ("hop", hop);
         }
 
         latenciesDirty = false;
@@ -442,6 +671,7 @@ int PluginManager::runLatencyProbeChild (const juce::StringArray& args)
         return 4;
 
     Rack::configurePlugin (*p, rate, block);
+    applyInsertDefaults (*p);   // EverClean: its hop only runs while "Active"
 
     // a few blocks of silence: some plugins only settle their reported latency once running
     juce::AudioBuffer<float> buffer (juce::jmax (2, p->getTotalNumInputChannels(), p->getTotalNumOutputChannels()), block);
@@ -453,9 +683,20 @@ int PluginManager::runLatencyProbeChild (const juce::StringArray& args)
         p->processBlock (buffer, midi);
     }
 
+    const auto latency = p->getLatencySamples();
+
+    // Hop: a "none" keeps the app from ever running a new instance of this type to measure
+    // it, so look three times before saying so, with three block sizes (a hop that is not a
+    // multiple of the block gives uneven gaps; a busy machine can hide a few spikes).
+    int hop = 0;
+    for (const int bs : { 16, 32, 64 })
+        if (hop == 0)
+            hop = HopAligner::detectAndAlign (*p, bs, [] (int) { return 0; }, [] { return (juce::uint64) 0; }).hopCalls * bs;
+
     juce::XmlElement root ("LATENCY");
-    root.setAttribute ("samples", p->getLatencySamples());
+    root.setAttribute ("samples", latency);
     root.setAttribute ("rate", rate);
+    root.setAttribute ("hop", hop);
     return root.writeTo (juce::File (args[idx + 2])) ? 0 : 5;
 }
 
