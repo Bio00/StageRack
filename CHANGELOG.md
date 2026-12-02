@@ -2,6 +2,10 @@
 
 Ogni versione ha la sua sezione `## versione — data`. L'app mostra queste note da sola dopo un aggiornamento (e dal menu StageRack → What's New...); `scripts/release.sh` usa la sezione della versione come note della release su GitHub.
 
+## 0.12.3-beta — 2026-12-02
+
+- **Una sessione con un plugin che crasha all'apertura non fa più crashare l'app ogni volta.** Se StageRack si chiude mentre carica un plugin, al riavvio lo dice e propone di aprire la sessione senza quel plugin e senza gli altri dello stesso pacchetto (es. tutti i Waves AU della stessa WaveShell). Gli slot restano lì con il nome e **NOT LOADED**, la sessione li conserva con le loro impostazioni, e un click sullo slot li riprova. Visto con i plugin Waves della WaveShell 17.1 dopo un aggiornamento del Waves License Engine: crash appena caricati, a ogni apertura della sessione.
+
 ## 0.12.2-beta — 2026-11-29
 
 - **Crash all'inserimento di alcuni plugin** (es. Shadow Hills Mastering Compressor di Plugin Alliance): per trovare l'hop StageRack faceva girare ogni plugin subito dopo averlo creato, prima che il plugin avesse finito di prepararsi. Ora la **prima volta** che usi un tipo di plugin lo prova in un processo separato (0,1-2 s, una volta sola): i plugin senza hop non vengono più fatti girare così, e un plugin che crasha nella prova non fa cadere l'app (si inserisce lo stesso).

@@ -1,4 +1,5 @@
 #include "PluginManager.h"
+#include <set>
 #include "Sandbox/SandboxedPlugin.h"
 #include "CLAPPluginFormat.h"
 #include "../Engine/Rack.h"
@@ -215,23 +216,143 @@ void PluginManager::createPluginNow (const juce::PluginDescription& desc, double
 {
     if (isolatePlugins.load())
     {
+        // a crash there only takes the child down
         sandbox::SandboxedPlugin::createAsync (desc, sampleRate, blockSize, std::move (cb));
         return;
     }
 
+    if (isCrashOnLoad (desc))
+    {
+        cb (nullptr, crashOnLoadError);
+        return;
+    }
+
+    // One at a time, so the marker names the plugin actually being created (JUCE posts each
+    // creation as a message: several queued at once would all be "loading" when one crashes).
+    creations.push_back ({ desc, sampleRate, blockSize, std::move (cb) });
+
+    if (! creating)
+        startNextCreation();
+}
+
+void PluginManager::startNextCreation()
+{
+    if (creating || creations.empty())
+        return;
+
+    creating = true;
+    const auto desc = creations.front().desc;   // copies: the callback may run (and pop) before this returns
+    const auto sampleRate = creations.front().sampleRate;
+    const auto blockSize = creations.front().blockSize;
+
+    if (auto xml = desc.createXml())
+        xml->writeTo (getLoadingMarkerFile());   // a few hundred bytes, before any of its code runs
+
+    std::weak_ptr<bool> weakAlive = alive;
+
     formatManager.createPluginInstanceAsync (desc, sampleRate, blockSize,
-        [cb = std::move (cb)] (std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) mutable
+        [this, weakAlive] (std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& err) mutable
         {
+            auto shared = std::make_shared<std::unique_ptr<juce::AudioPluginInstance>> (std::move (p));
+
+            auto deliver = [this, weakAlive, shared, err]
+            {
+                auto a = weakAlive.lock();
+                if (a == nullptr || ! *a || creations.empty())
+                    return;
+
+                getLoadingMarkerFile().deleteFile();
+                auto cb = std::move (creations.front().cb);
+                creations.pop_front();
+                creating = false;
+
+                // the next one from the message loop, not from inside this plugin's creation
+                juce::MessageManager::callAsync ([this, weakAlive]
+                {
+                    if (auto al = weakAlive.lock(); al != nullptr && *al)
+                        startNextCreation();
+                });
+
+                cb (std::move (*shared), err);
+            };
+
             if (juce::MessageManager::getInstance()->isThisTheMessageThread())
-            {
-                cb (std::move (p), err);
-            }
+                deliver();
             else
-            {
-                auto shared = std::make_shared<std::unique_ptr<juce::AudioPluginInstance>> (std::move (p));
-                juce::MessageManager::callAsync ([cb, shared, err] { cb (std::move (*shared), err); });
-            }
+                juce::MessageManager::callAsync (std::move (deliver));
         });
+}
+
+juce::File PluginManager::getLoadingMarkerFile()
+{
+    return getDataDirectory().getChildFile ("loading-plugin.xml");
+}
+
+/** Plugins delivered in one package crash together (all the Waves AU of a WaveShell version:
+    the crash is in the shell's licence engine): same format, maker and version (VST3: same file). */
+static juce::String packageKey (const juce::PluginDescription& d)
+{
+    if (d.version.isEmpty())
+        return {};
+
+    return "package|" + d.pluginFormatName + "|" + d.manufacturerName + "|" + d.version
+           + (d.pluginFormatName == "VST3" ? "|" + d.fileOrIdentifier : juce::String());
+}
+
+bool PluginManager::isCrashOnLoad (const juce::PluginDescription& d) const
+{
+    const auto list = juce::StringArray::fromLines (settings->getValue ("crashOnLoad"));
+    const auto pkg = packageKey (d);
+    return list.contains (hopKey (d)) || (pkg.isNotEmpty() && list.contains (pkg));
+}
+
+void PluginManager::setCrashOnLoad (const juce::PluginDescription& d, bool crashes)
+{
+    auto list = juce::StringArray::fromLines (settings->getValue ("crashOnLoad"));
+    list.removeEmptyStrings();
+    const auto before = list;
+
+    for (const auto& key : { hopKey (d), packageKey (d) })
+    {
+        if (key.isEmpty())
+            continue;
+
+        if (crashes)
+            list.addIfNotAlreadyThere (key);
+        else
+            list.removeString (key);
+    }
+
+    if (list == before)
+        return;
+
+    if (list.isEmpty())
+        settings->removeValue ("crashOnLoad");
+    else
+        settings->setValue ("crashOnLoad", list.joinIntoString ("\n"));
+
+    settings->saveIfNeeded();
+}
+
+juce::Array<juce::PluginDescription> PluginManager::takeCrashedWhileLoading()
+{
+    juce::Array<juce::PluginDescription> result;
+    const auto f = getLoadingMarkerFile();
+
+    if (auto xml = juce::parseXML (f))
+    {
+        juce::PluginDescription d;
+        if (d.loadFromXml (*xml))
+            result.add (d);
+    }
+
+    f.deleteFile();
+    return result;
+}
+
+void PluginManager::clearLoadingMarker()
+{
+    getLoadingMarkerFile().deleteFile();
 }
 
 std::optional<juce::PluginDescription> PluginManager::findKnown (const juce::PluginDescription& saved) const
@@ -361,6 +482,10 @@ PluginManager::ProbeResult PluginManager::readProbeResult (const juce::File& out
         r.ms = (float) (1000.0 * xml->getIntAttribute ("samples") / juce::jmax (1.0, xml->getDoubleAttribute ("rate", 48000.0)));
         r.hop = xml->getIntAttribute ("hop", hopFailed);
     }
+    else if (xml != nullptr && xml->hasTagName ("CREATING"))
+    {
+        r.crashedCreating = true;   // died (or hung) inside the plugin's creation
+    }
 
     return r;
 }
@@ -449,7 +574,20 @@ public:
                 if (timedOut)
                     it->child->kill();
 
-                finish (it->desc, readProbeResult (it->out->getFile()));
+                auto result = readProbeResult (it->out->getFile());
+                result.crashedCreating = result.crashedCreating && ! timedOut;   // slow (licence dialog...) is not a crash
+
+                if (result.crashedCreating && retried.insert (hopKey (it->desc)).second)
+                {
+                    // once more before believing it: a rare crash at creation (De-Feedback) is not this
+                    const juce::ScopedLock sl (lock);
+                    queue.add (it->desc);
+                }
+                else
+                {
+                    finish (it->desc, result);
+                }
+
                 it = running.erase (it);
             }
 
@@ -467,6 +605,16 @@ private:
     void finish (const juce::PluginDescription& d, ProbeResult r)
     {
         owner.setHop (d, r.hop);
+
+        if (r.crashedCreating)
+        {
+            // twice in a row in the child: creating it in the app would take the app down
+            juce::MessageManager::callAsync ([o = &owner, weakAlive = std::weak_ptr<bool> (owner.alive), d]
+            {
+                if (auto a = weakAlive.lock(); a != nullptr && *a)
+                    o->setCrashOnLoad (d, true);
+            });
+        }
 
         if (r.ms >= 0.0f && owner.getLatencyMs (d) == latencyUnknown)
             owner.setLatency (d, r.ms);
@@ -504,6 +652,7 @@ private:
     juce::CriticalSection lock;
     juce::Array<juce::PluginDescription> queue;
     std::map<juce::String, std::vector<std::function<void()>>> waiters;
+    std::set<juce::String> retried;   // probe thread only
     juce::WaitableEvent wake;
 };
 
@@ -662,14 +811,22 @@ int PluginManager::runLatencyProbeChild (const juce::StringArray& args)
     juce::AudioPluginFormatManager fm;
     addAllFormats (fm);
 
+    // if this process dies before the result below, the parent knows it was the creation
+    const juce::File outFile (args[idx + 2]);
+    juce::XmlElement ("CREATING").writeTo (outFile);
+
     constexpr double rate = 48000.0;
     constexpr int block = 64;
     juce::String error;
     auto p = fm.createPluginInstance (desc, rate, block, error);
 
     if (p == nullptr)
+    {
+        outFile.deleteFile();   // could not load: not a crash
         return 4;
+    }
 
+    juce::XmlElement ("CREATED").writeTo (outFile);
     Rack::configurePlugin (*p, rate, block);
     applyInsertDefaults (*p);   // EverClean: its hop only runs while "Active"
 
@@ -697,7 +854,7 @@ int PluginManager::runLatencyProbeChild (const juce::StringArray& args)
     root.setAttribute ("samples", latency);
     root.setAttribute ("rate", rate);
     root.setAttribute ("hop", hop);
-    return root.writeTo (juce::File (args[idx + 2])) ? 0 : 5;
+    return root.writeTo (outFile) ? 0 : 5;
 }
 
 //==============================================================================

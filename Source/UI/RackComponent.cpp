@@ -529,6 +529,22 @@ public:
                               : (isMouseOver (true) ? theme::tinted (theme::slotHover, rack.colour, 0.09f) : slotColour));
         g.fillRoundedRectangle (b, 5.0f);
 
+        if (p == nullptr && sl.heldPlugin.isValid())
+        {
+            // left out: it crashed StageRack while loading (right-click: try again / remove)
+            g.setColour (selected ? theme::accent : theme::amber);
+            g.drawRoundedRectangle (b, 5.0f, selected ? 2.0f : 1.0f);
+            auto t = b.reduced (6.0f, 4.0f);
+            g.setFont (theme::font (12.0f, true));
+            g.setColour (theme::textDim);
+            g.drawFittedText (Session::heldPluginName (rack, index), t.removeFromTop (t.getHeight() * 0.5f).toNearestInt(),
+                              juce::Justification::centredBottom, 2);
+            g.setFont (theme::font (10.0f, true));
+            g.setColour (theme::amber);
+            g.drawFittedText ("NOT LOADED", t.toNearestInt(), juce::Justification::centredTop, 1);
+            return;
+        }
+
         if (p == nullptr)
         {
             g.setColour (selected ? theme::accent : theme::outline);
@@ -786,7 +802,10 @@ public:
 
         if (p == nullptr)
         {
-            openBrowser();
+            if (rack.getSlot (index).heldPlugin.isValid())
+                showMenu();
+            else
+                openBrowser();
             return;
         }
 
@@ -1383,6 +1402,13 @@ private:
                 where.insert (where.begin(), { &s.rack, s.index });
                 s.session.removePlugins (where);   // may rebuild this component: nothing after this
             })));
+        }
+        else if (rack.getSlot (index).heldPlugin.isValid())
+        {
+            m.addSectionHeader (Session::heldPluginName (rack, index) + ": crashed StageRack while loading");
+            m.addItem ("Try loading again", act ([] (SlotComponent& s) { s.session.retryHeldPlugin (s.rack, s.index); }));
+            m.addItem ("Replace...", act ([] (SlotComponent& s) { s.openBrowser ({}, false); }));
+            m.addItem ("Remove", act ([] (SlotComponent& s) { s.session.removePlugins ({ { &s.rack, s.index } }); }));
         }
         else
         {

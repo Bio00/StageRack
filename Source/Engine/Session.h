@@ -34,6 +34,12 @@ public:
     void loadPlugin (Rack&, int slot, const juce::PluginDescription&, std::function<void (const juce::String& error)> done = {},
                      std::shared_ptr<bool> sharedUndoStep = {});   // several loads, one undo step (first arrival records it)
     void removePlugin (Rack&, int slot);
+
+    /** Slot left empty because its saved plugin crashes the app while loading (Rack::Slot::heldPlugin). */
+    void holdPlugin (Rack&, int slot, const juce::ValueTree& pluginTree);
+    static juce::String heldPluginName (const Rack&, int slot);   // empty if none
+    /** The user asks to load the held plugin again (it is no longer marked as crashing). */
+    void retryHeldPlugin (Rack&, int slot);
     void removePlugins (const std::vector<std::pair<Rack*, int>>&);   // one undo step
     void removeRack (Rack&);
     /** A new rack on the next free input, mono (user request 2026-11-23). */

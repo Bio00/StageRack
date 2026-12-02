@@ -688,6 +688,7 @@ void MainComponent::prepareToQuit (bool armQuitWatchdog)
     stopTimer();
     coreaudio::stopProbe();
     autosave->cleanExit();   // the user already answered "save changes?"
+    pluginManager.clearLoadingMarker();   // a creation still queued is not a crash
    #if JUCE_MAC
     juce::MenuBarModel::setMacMainMenu (nullptr);
    #endif
@@ -1339,6 +1340,50 @@ void MainComponent::startAudioDevice()
 }
 
 void MainComponent::loadStartupSession()
+{
+    // The previous run died while a plugin was being created: reopening the same session would
+    // crash again (e.g. a Waves AU after a licence engine update). Leave that plugin out unless
+    // the user wants to try it: its slots keep it, shown NOT LOADED.
+    auto crashed = Autosave::previousRunCrashed() ? pluginManager.takeCrashedWhileLoading()
+                                                  : (pluginManager.clearLoadingMarker(), juce::Array<juce::PluginDescription>());
+
+    if (crashed.isEmpty())
+    {
+        loadStartupSessionNow();
+        return;
+    }
+
+    juce::StringArray names;
+    for (auto& d : crashed)
+    {
+        pluginManager.setCrashOnLoad (d, true);
+        names.add ("\"" + d.name + "\" (" + d.manufacturerName + " " + d.pluginFormatName
+                   + (d.version.isNotEmpty() ? " " + d.version : juce::String()) + ")");
+    }
+
+    session->newSession();
+    juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::WarningIcon, "StageRack closed while loading a plugin",
+        names.joinIntoString ("\n") + " crashed StageRack while it was being loaded.\n\n"
+        "Open the session without it, and without the other plugins of the same package "
+        "(same maker, format and version: they usually crash the same way)?\n\n"
+        "Their slots keep the plugin and its settings (shown NOT LOADED; right-click to try again), "
+        "the rest of the session works normally.\n\n"
+        "If it is a Waves plugin, update it in Waves Central.",
+        "Open without it", "Try again", this,
+        juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this), crashed] (int result)
+        {
+            if (safe == nullptr)
+                return;
+
+            if (result != 1)
+                for (auto& d : crashed)
+                    safe->pluginManager.setCrashOnLoad (d, false);
+
+            safe->loadStartupSessionNow();
+        }));
+}
+
+void MainComponent::loadStartupSessionNow()
 {
     // Reopen the last session: after a crash or reboot at a gig you're back in one click.
     // If the previous run crashed with unsaved changes, offer the autosave first (before

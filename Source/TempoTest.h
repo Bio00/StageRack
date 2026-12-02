@@ -69,8 +69,10 @@ inline void runTempoSelfTest (const std::function<void (bool, const juce::String
         for (int k = 0; k < 4; ++k)
             te.tap (3, base + 20.0 + k * 1.6, TempoEngine::srcMidi);
         const auto barPpq = te.getBeatPosition (3, base + 20.0 + 3 * 1.6);
-        check (std::abs (te.getBpm (3) - 150.0) < 0.01 && std::abs (std::fmod (barPpq, 4.0)) < 1.0e-6,
-               "tempo: tap = bar, a tap every 1.6 s -> 150 BPM, downbeat on the tap (ppq " + juce::String (barPpq, 3) + ")");
+        // distance to the nearest bar line (fmod of 895.9999999 is ~4, not ~0)
+        const auto offBar = std::abs (barPpq / 4.0 - std::round (barPpq / 4.0)) * 4.0;
+        check (std::abs (te.getBpm (3) - 150.0) < 0.01 && offBar < 1.0e-6,
+               "tempo: tap = bar, a tap every 1.6 s -> 150 BPM, downbeat on the tap (ppq " + juce::String (barPpq, 3) + ", bpm " + juce::String (te.getBpm (3), 3) + ")");
 
         // folding into the range
         for (int k = 0; k < 5; ++k)
