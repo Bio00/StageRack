@@ -134,7 +134,10 @@ std::unique_ptr<juce::AudioPluginInstance> Rack::setPlugin (int slot, std::uniqu
     jassert (juce::isPositiveAndBelow (slot, maxSlots));
 
     if (p != nullptr)
+    {
         p->setPlayHead (headFor (slot));
+        slots[(size_t) slot].heldPlugin = {};
+    }
 
     Slot temp;
     temp.au = auwg::Context (p.get());

@@ -89,6 +89,7 @@ private:
     void offerRecovery (Autosave::Recovered);
     void startAudioDevice();
     void loadStartupSession();
+    void loadStartupSessionNow();
     bool audioReady = false;          // CoreAudio answered and the device manager is initialised
     std::unique_ptr<DeviceGuard> deviceGuard;   // keeps the chosen interface, never the Mac's speakers by itself
     juce::Label coreAudioWaitLabel;

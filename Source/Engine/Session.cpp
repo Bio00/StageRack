@@ -797,9 +797,40 @@ void Session::removeRack (Rack& rack)
     markDirty();
 }
 
+void Session::holdPlugin (Rack& r, int slot, const juce::ValueTree& pt)
+{
+    if (r.getPlugin (slot) != nullptr)
+        return;
+
+    r.getSlot (slot).heldPlugin = pt.createCopy();
+    notify();
+}
+
+juce::String Session::heldPluginName (const Rack& r, int slot)
+{
+    const auto& held = const_cast<Rack&> (r).getSlot (slot).heldPlugin;
+    return held.isValid() ? held.getChild (0)["name"].toString() : juce::String();
+}
+
+void Session::retryHeldPlugin (Rack& r, int slot)
+{
+    const auto pt = r.getSlot (slot).heldPlugin;   // stays until the plugin is in (setPlugin clears it)
+
+    if (! pt.isValid())
+        return;
+
+    juce::PluginDescription saved;
+    if (auto descXml = pt.getChild (0).createXml(); descXml != nullptr && saved.loadFromXml (*descXml))
+        if (const auto known = plugins.findKnown (saved))
+            plugins.setCrashOnLoad (*known, false);
+
+    loadPluginFromTree (r, slot, pt, true);
+}
+
 void Session::loadPlugin (Rack& rack, int slot, const juce::PluginDescription& desc,
                           std::function<void (const juce::String&)> done, std::shared_ptr<bool> sharedUndoStep)
 {
+    plugins.setCrashOnLoad (desc, false);   // chosen by hand: try it (the load marker still protects)
     const auto rackId = rack.getId();
     const auto sr = rack.getSampleRate();
     const auto bs = rack.getBlockSize();
@@ -849,6 +880,7 @@ void Session::removePlugin (Rack& rack, int slot)
     if (auto* p = rack.getPlugin (slot); p != nullptr && onPluginAboutToBeDeleted)
         onPluginAboutToBeDeleted (p);
 
+    rack.getSlot (slot).heldPlugin = {};
     retirePlugin (rack.setPlugin (slot, nullptr));
     markDirty();
 }
@@ -856,7 +888,10 @@ void Session::removePlugin (Rack& rack, int slot)
 void Session::removePlugins (const std::vector<std::pair<Rack*, int>>& where)
 {
     for (auto& [r, slot] : where)
+    {
+        r->getSlot (slot).heldPlugin = {};
         retirePlugin (r->setPlugin (slot, nullptr));   // retirePlugin closes the editor
+    }
 
     if (! where.empty())
         markDirty();
@@ -1143,7 +1178,11 @@ juce::ValueTree Session::pluginToTree (const Rack& r, int s) const
     auto* p = const_cast<Rack&> (r).getPlugin (s);
 
     if (p == nullptr)
-        return {};
+    {
+        // left out (crashed while loading): saved back exactly as it came
+        const auto& held = const_cast<Rack&> (r).getSlot (s).heldPlugin;
+        return held.isValid() ? held.createCopy().setProperty ("slot", s, nullptr) : juce::ValueTree();
+    }
 
     flushIdlePlugins (engine, { &r });   // all the rack's slots together
     auto& slot = const_cast<Rack&> (r).getSlot (s);
@@ -1284,6 +1323,12 @@ void Session::loadPluginFromTree (Rack& r, int slot, const juce::ValueTree& pt, 
     if (! known)
         return;
 
+    if (plugins.isCrashOnLoad (*known) && ! PluginManager::isolatePlugins.load())
+    {
+        holdPlugin (r, slot, pt);
+        return;
+    }
+
     const bool bypass = pt["bypass"];
     const auto state = pt["state"].toString();
     const bool paramsChosen = pt["paramsChosen"];
@@ -1305,7 +1350,7 @@ void Session::loadPluginFromTree (Rack& r, int slot, const juce::ValueTree& pt, 
     ++*pendingLoads;
 
     plugins.createPlugin (*known, r.getSampleRate(), r.getBlockSize(),
-        [this, weakGen, weakPending, generation, rackId, slot, bypass, state, paramsChosen, shownParams, slotSize, viewMode, slotTempo, sidechain, sidechainStereo, sidechainRack, hiddenMeters, newUndoStep] (std::unique_ptr<juce::AudioPluginInstance> p, const juce::String&)
+        [this, held = pt.createCopy(), weakGen, weakPending, generation, rackId, slot, bypass, state, paramsChosen, shownParams, slotSize, viewMode, slotTempo, sidechain, sidechainStereo, sidechainRack, hiddenMeters, newUndoStep] (std::unique_ptr<juce::AudioPluginInstance> p, const juce::String& error)
         {
             if (auto pending = weakPending.lock())
                 --*pending;
@@ -1314,8 +1359,15 @@ void Session::loadPluginFromTree (Rack& r, int slot, const juce::ValueTree& pt, 
             auto* rack = engine.findRack (rackId);
 
             // dropped if the session was replaced or the rack deleted meanwhile
-            if (gen == nullptr || *gen != generation || rack == nullptr || p == nullptr)
+            if (gen == nullptr || *gen != generation || rack == nullptr)
                 return;
+
+            if (p == nullptr)
+            {
+                if (error == PluginManager::crashOnLoadError)   // found out by the hop probe meanwhile
+                    holdPlugin (*rack, slot, held);
+                return;
+            }
 
             Rack::configurePlugin (*p, rack->getSampleRate(), rack->getBlockSize(), sidechain >= 0 || sidechainRack >= 0);
             restoreState (*p, state);

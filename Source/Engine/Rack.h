@@ -58,6 +58,10 @@ public:
         std::atomic<bool> sidechainStereo { false };
         int scStart = 0, scChannels = 0;            // where the aux bus sits in the processBlock buffer (0 = not enabled)
         juce::StringArray hiddenMeters;    // names of the plugin meters not shown (message thread only)
+        // Empty slot holding a saved plugin that was left out because it crashed the app while
+        // loading (PluginManager::isCrashOnLoad): saved back as it was, shown NOT LOADED, can be
+        // tried again. Cleared when a plugin goes in. Message thread only.
+        juce::ValueTree heldPlugin;
         std::atomic<int> hopCalls { 0 };   // detected internal hop, in device callbacks (0 = none)
         std::atomic<int> hopPhase { -1 };  // callback phase its hop was moved to (see HopAligner)
 
