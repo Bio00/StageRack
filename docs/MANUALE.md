@@ -257,4 +257,6 @@ Benchmark sulla scheda vera (l'unico affidabile; uscita muta, rumore o un file i
 ```bash
 $EXE --bench-device VST3 "/Library/Audio/Plug-Ins/VST3/Defeedback.vst3" <rack> <buffer> Altoparlanti --multicore-only
 ```
+Opzioni: `--seconds N` (finestra di misura), `--workers N` (limite ai thread), `--slot-meters` (meter per plugin della vista Live). `--render-session <sessione> <cartella> --live [--strips 8|12|16]` disegna la vista Live in PNG.
+
 `$EXE --bench VST3 <plugin> <rack> <buffer> [--per-rack N]` è la versione offline (più pessimista: niente workgroup CoreAudio).
