@@ -202,6 +202,9 @@ public:
     /** Called on the message thread on MIDI program change (0-based) or the next/prev CCs. */
     std::function<void (int program)> onProgramChange;
     std::function<void (int delta)> onSceneStep;
+
+    /** Lets work posted to the message loop from the MIDI thread notice that the engine is gone. */
+    std::shared_ptr<bool> lifeToken = std::make_shared<bool> (true);
     std::atomic<int> nextSceneCC { 80 }, prevSceneCC { 81 };
     /** MIDI remote (MidiControl::handleMidi), set once before the MIDI inputs open. Returns true
         when a mapping used the message: scenes and tempo taps then leave it alone. */

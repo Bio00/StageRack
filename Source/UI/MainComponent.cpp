@@ -801,6 +801,9 @@ void MainComponent::setLightTheme (bool light)
     {
         auto* c = desktop.getComponent (i);
 
+        if (c == nullptr)
+            continue;
+
         if (auto* w = dynamic_cast<juce::DocumentWindow*> (c))
             w->setBackgroundColour (theme::bg);
 

@@ -1557,7 +1557,7 @@ void AudioEngine::handleIncomingMidiMessage (juce::MidiInput* source, const juce
     if (m.isProgramChange())
     {
         const auto program = m.getProgramChangeNumber();
-        juce::MessageManager::callAsync ([this, program] { if (onProgramChange) onProgramChange (program); });
+        juce::MessageManager::callAsync ([this, program, weak = std::weak_ptr<bool> (lifeToken)] { if (weak.lock() != nullptr && onProgramChange) onProgramChange (program); });
     }
     else if (m.isController() && m.getControllerValue() > 63)
     {
@@ -1565,7 +1565,7 @@ void AudioEngine::handleIncomingMidiMessage (juce::MidiInput* source, const juce
         const int delta = cc == nextSceneCC.load() ? 1 : (cc == prevSceneCC.load() ? -1 : 0);
 
         if (delta != 0)
-            juce::MessageManager::callAsync ([this, delta] { if (onSceneStep) onSceneStep (delta); });
+            juce::MessageManager::callAsync ([this, delta, weak = std::weak_ptr<bool> (lifeToken)] { if (weak.lock() != nullptr && onSceneStep) onSceneStep (delta); });
     }
 }
 
