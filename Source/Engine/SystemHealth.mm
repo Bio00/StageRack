@@ -66,10 +66,11 @@ static std::atomic<double> micCheckedAt { -1.0e9 };
 
 int micAccess()
 {
-    // the answer changes only when the user flips it in System Settings: ask at most every 3 s
+    // the answer changes only when the user flips it in System Settings: ask at most every 30 s
+    // (every call is an IPC round trip to tccd)
     const auto now = juce::Time::getMillisecondCounterHiRes();
 
-    if (micStatus.load() < 0 || now - micCheckedAt.load() > 3000.0)
+    if (micStatus.load() < 0 || now - micCheckedAt.load() > 30000.0)
     {
         micStatus = (int) [AVCaptureDevice authorizationStatusForMediaType: AVMediaTypeAudio];
         micCheckedAt = now;
