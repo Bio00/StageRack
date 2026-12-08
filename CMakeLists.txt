@@ -79,6 +79,7 @@ target_sources(StageRack PRIVATE
     Source/UI/EditController.cpp
     Source/UI/SceneListComponent.cpp
     Source/UI/TopBar.cpp
+    Source/UI/RackWindow.cpp
     Source/UI/AudioDevicePanel.cpp
     Source/UI/AutomixerWindow.cpp
     Source/UI/TempoWindow.cpp

@@ -20,8 +20,8 @@ namespace cmd
         toggleLayout, toggleScenes, automixerWindow, lightTheme, tintRacks, editGroupsOn,
         tempoWindow, tapMaster, editGroupsWindow, addTempo,
         routingOnOff, addBus, groupFolder,
-        midiMap, midiWindow, sendKnobs,
-        lastCommand = sendKnobs
+        midiMap, midiWindow, sendKnobs, liveView, rackWindow, secondScreen,
+        lastCommand = secondScreen
     };
 
     /** Editing commands act on the racks only while the main window has the keyboard: the same
@@ -42,6 +42,7 @@ namespace cmd
             case editGroupsOn: case editGroupsWindow:                                           return features::editGroups;
             case routingOnOff: case addBus: case groupFolder: case sendKnobs:                   return features::routing;
             case midiMap: case midiWindow:                                                      return features::midi;
+            case liveView: case rackWindow: case secondScreen:                                  return features::liveView;
             default:                                                                            return -1;
         }
     }

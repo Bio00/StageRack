@@ -45,9 +45,15 @@ public:
     void reset();
 
     static bool looksBlank (const juce::Image&);
+    /** Draws img filling `area` (cropped around the centre, a little towards the top, like the
+        plugin pictures of SuperRack), clipped to rounded corners. */
+    static void drawCover (juce::Graphics&, const juce::Image&, juce::Rectangle<float> area, float opacity);
 
     /** Diagnostics: JUCE class and native view classes inside an editor (to spot generic fallbacks). */
     static juce::String describeEditor (juce::Component&);
+    /** --thumb-probe: 0 = cacheDisplayInRect (normal), 1 = CALayer renderInContext, 2 = window server image. */
+    static juce::Image renderForTests (juce::Component&, int method);
+    static juce::String describeLayers (juce::Component&);
 
 private:
     class OffscreenCapture;

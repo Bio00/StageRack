@@ -7,6 +7,7 @@
 #include "PluginWindow.h"
 #include "PluginThumbnail.h"
 #include "PluginMeters.h"
+#include "RackWindow.h"
 #include "PluginBrowser.h"
 #include <map>
 #include "Theme.h"
@@ -1023,28 +1024,16 @@ private:
 
         const auto entry = PluginThumbnails::get().find (&p);
         const bool hasPicture = entry.image.isValid() && ! PluginThumbnails::looksBlank (entry.image);
-        const auto fitted = hasPicture ? juce::RectanglePlacement (juce::RectanglePlacement::centred)
-                                             .appliedTo (entry.image.getBounds().toFloat(), body)
-                                       : juce::Rectangle<float>();
 
-        // a picture too small to read (thin rack, short slot) = the plugin's name, big
-        if (! hasPicture || fitted.getHeight() < 40.0f || fitted.getWidth() < 64.0f)
+        // a slot too small for a readable picture (thin rack, short slot) = the plugin's name, big
+        if (! hasPicture || body.getHeight() < 30.0f || body.getWidth() < 64.0f)
         {
             paintBigName (g, body, p, bypassed);
             return;
         }
 
-        {
-            const auto img = entry.image;
-            juce::Graphics::ScopedSaveState ss (g);
-            juce::Path clip;
-            clip.addRoundedRectangle (fitted, 3.0f);
-            g.reduceClipRegion (clip);
-            g.setOpacity (bypassed ? 0.4f : 1.0f);
-            g.drawImage (img, fitted, juce::RectanglePlacement::stretchToFit);
-            return;
-        }
-
+        // the picture fills the slot, cropped around the centre (SuperRack style, user request 2026-11-23)
+        PluginThumbnails::drawCover (g, entry.image, body, bypassed ? 0.4f : 1.0f);
     }
 
     /** The plugin's name as large as the body allows (mini view without a readable picture). */
@@ -1286,7 +1275,9 @@ private:
 
         if (p != nullptr)
         {
-            m.addItem ("Open editor", act ([] (SlotComponent& s) { s.openEditor(); }));
+            m.addItem (RackWindow::liveMode ? "Open in the Rack window" : "Open editor", act ([] (SlotComponent& s) { s.openEditor(); }));
+            if (RackWindow::liveMode)
+                m.addItem ("Open in its own window", act ([] (SlotComponent& s) { s.openOwnWindow(); }));
             m.addItem ("Plugin on" + onAll, true, ! rack.getSlot (index).bypassed.load(), act ([mods] (SlotComponent& s) { s.toggleBypass (mods); }));
             {
                 juce::PopupMenu views;
@@ -1420,6 +1411,17 @@ private:
     }
 
     void openEditor()
+    {
+        if (rack.getPlugin (index) == nullptr)
+            return;
+
+        if (RackWindow::liveMode && RackWindow::openRequest)   // LIVE: the Rack window, SuperRack style
+            RackWindow::openRequest (rack.getId(), index);
+        else
+            openOwnWindow();
+    }
+
+    void openOwnWindow()
     {
         if (auto* p = rack.getPlugin (index))
             PluginWindow::show (*p, rack.name + "  ·  " + p->getName());

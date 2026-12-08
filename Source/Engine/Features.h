@@ -13,21 +13,21 @@
 */
 namespace stagerack::features
 {
-    enum Feature { snapshots, automix, tempo, midi, editGroups, routing, trueBypass, numFeatures };
+    enum Feature { snapshots, automix, tempo, midi, editGroups, routing, liveView, trueBypass, numFeatures };
 
-    inline std::atomic<bool> enabled[numFeatures] { true, true, true, true, true, true, true };
+    inline std::atomic<bool> enabled[numFeatures] { true, true, true, true, true, true, true, true };
 
     inline bool has (Feature f) noexcept   { return enabled[f].load (std::memory_order_relaxed); }
 
     inline const char* key (Feature f)
     {
-        static const char* k[numFeatures] = { "snapshots", "automix", "tempo", "midi", "editGroups", "routing", "trueBypass" };
+        static const char* k[numFeatures] = { "snapshots", "automix", "tempo", "midi", "editGroups", "routing", "liveView", "trueBypass" };
         return k[f];
     }
 
     inline juce::String name (Feature f)
     {
-        static const char* n[numFeatures] = { "Snapshots", "Automixer", "Tap tempo", "MIDI controllers", "Edit groups", "Buses and sends", "True bypass" };
+        static const char* n[numFeatures] = { "Snapshots", "Automixer", "Tap tempo", "MIDI controllers", "Edit groups", "Buses and sends", "Live view", "True bypass" };
         return n[f];
     }
 
@@ -40,13 +40,15 @@ namespace stagerack::features
             "MIDI MAP and the MIDI window: controllers, mappings, LEDs. Off = controllers are ignored (Program Change for snapshots still works).",
             "Racks that follow each other (GROUPS, rack menu > Edit group). Off = every rack on its own; Alt still edits the selected racks.",
             "Buses, sends, folders and outputs to a bus. Off = every rack goes straight to the device outputs, as without buses.",
+            "LIVE mode, the Rack view and the second screen with the Overview. Off = plugins always open in their own window. Not stored in the sessions.",
             "A bypassed plugin stops completely and uses no CPU (10 ms fade). Off = it keeps running with its own bypass, as before 0.11.4: for a plugin that misbehaves when stopped (De-Feedback loses more callbacks). Not stored in the sessions."
         };
         return d[f];
     }
 
-    /** Saved in the sessions? (true bypass is a safety switch of this Mac: no session turns it back on) */
-    inline bool perSession (Feature f) noexcept   { return f != trueBypass; }
+    /** Saved in the sessions? (true bypass is a safety switch of this Mac, the Live view depends on its
+        screens: no session turns them back on) */
+    inline bool perSession (Feature f) noexcept   { return f != trueBypass && f != liveView; }
 
     inline void load (juce::PropertiesFile& settings)
     {

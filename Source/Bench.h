@@ -510,6 +510,10 @@ inline int runDeviceBenchmark (const juce::StringArray& args)
     std::cout << found[0]->name << " x" << numRacks << " on '" << dev->getName() << "' "
               << dev->getCurrentBufferSizeSamples() << " smp @ " << dev->getCurrentSampleRate() << std::endl;
 
+    // --slot-meters: per-plugin meters of the Live view on EVERY rack (the app only does the one shown)
+    for (int r = 0; r < engine.getNumRacks(); ++r)
+        engine.getRack (r).slotMetersOn = args.contains ("--slot-meters");
+
     auto runFor = [&] (const char* label, int workers)
     {
         engine.presetWorkerThreads (workers);
@@ -734,6 +738,23 @@ inline int runSelfTest()
         for (int k = 0; k < 20; ++k) runBlock (e, 1.0f, false);
         check (std::abs (out.getSample (0, bs - 1) - juce::Decibels::decibelsToGain (-6.0f)) < 0.01f,
                "input gain -6 dB (" + juce::String (out.getSample (0, bs - 1), 3) + ")");
+
+        // per-plugin meters (Rack view): measured only while the rack is shown
+        {
+            AudioEngine e2;
+            auto& m = e2.addRack();
+            m.inputChannel = 0; m.stereoInput = false; m.outputChannel = 0;
+            m.setPlugin (0, std::make_unique<TwinTestPlugin>());   // passes the audio through
+            e2.prepare (sr, bs, {});
+            for (int k = 0; k < 5; ++k) runBlock (e2, 0.5f, false);
+            const auto off = m.getSlot (0).outMeter[0].readAndReset();
+            m.slotMetersOn = true;
+            for (int k = 0; k < 5; ++k) runBlock (e2, 0.5f, false);
+            const auto on = m.getSlot (0).outMeter[0].readAndReset();
+            check (off == 0.0f && std::abs (on - 0.5f) < 0.01f,
+                   "plugin meter: idle unless shown, then the plugin's output (" + juce::String (on, 3) + ")");
+            e2.audioDeviceStopped();
+        }
 
         e.masterMuted = true;
         for (int k = 0; k < 20; ++k) runBlock (e, 1.0f, false);

@@ -2,6 +2,7 @@
 #include "../Update/Updater.h"
 #include "Theme.h"
 #include "MainComponent.h"
+#include "RackWindow.h"
 #include "AudioDevicePanel.h"
 #include "../Engine/Features.h"
 #include "LogExport.h"
@@ -396,6 +397,27 @@ public:
 
         heading (look, racksTitle, "RACKS");
         commandToggle (look, cmd::sendKnobs, "Sends as knobs (off: lines)");
+        commandToggle (look, cmd::liveView, "Live mode: plugins open in the Rack view (SuperRack style)");
+        commandToggle (look, cmd::secondScreen, "Second screen: the Live view in its own window (off: in this window)");
+        note (look, liveNote, "In LIVE mode, opening a plugin from a rack shows the Live view: one rack with its input, "
+                              "the 8 plugins with their meters and pictures, the plugin's own editor, the output and a big Touch & Slide "
+                              "control (made for touch screens). With Second screen on it opens in its own window (the first time on "
+                              "the second display, if there is one), where OVERVIEW shows all the racks as touch strips; "
+                              "off, it takes the place of the racks in this window and OVERVIEW goes back to them. "
+                              "LOCK stops plugins being inserted or removed there. Also View > Live Mode (Cmd+Shift+L), "
+                              "View > Live Rack View (Cmd+Shift+R) and the LIVE block of the top bar.");
+        overviewStrips.addItemList ({ "8 racks", "12 racks", "16 racks" }, 1);
+        overviewStrips.setSelectedItemIndex (juce::jlimit (0, 2, (LiveOverview::stripsPerLayer - 8) / 4), juce::dontSendNotification);
+        overviewStrips.onChange = [this]
+        {
+            LiveOverview::stripsPerLayer = 8 + 4 * overviewStrips.getSelectedItemIndex();
+            plugins.getSettings().setValue ("overviewStrips", LiveOverview::stripsPerLayer);
+        };
+        label (look, overviewStripsLabel, "Overview layers");
+        look.add (overviewStrips);
+        note (look, overviewStripsNote, "How many racks each layer of the second screen's OVERVIEW shows (each with its "
+                                        "plugins, meters, fader, MUTE and SOLO). Change layer with the buttons at the top "
+                                        "or by swiping across the strips.");
         pluginView.addItemList ({ "Parameters", "Mini view (name when small)", "Meters" }, 1);
         pluginView.setSelectedItemIndex (Rack::defaultViewMode, juce::dontSendNotification);
         pluginView.onChange = [this]
@@ -444,6 +466,12 @@ public:
             layoutTitle.setBounds (r.row (24));
             commandToggles[1]->setBounds (r.row (26));
             commandToggles[2]->setBounds (r.row (26));
+            commandToggles[4]->setBounds (r.row (26));
+            commandToggles[5]->setBounds (r.row (26));
+            liveNote.setBounds (r.text (liveNote, 26));
+            r.gap (4);
+            { auto o = r.row (28); overviewStripsLabel.setBounds (o.removeFromLeft (150)); overviewStrips.setBounds (o.removeFromLeft (220)); }
+            overviewStripsNote.setBounds (r.text (overviewStripsNote, 150));
             r.gap (4);
             auto b = r.row (28); customizeTopBar.setBounds (b.removeFromLeft (180));
             topBarNote.setBounds (r.text (topBarNote, 0));
@@ -565,8 +593,8 @@ public:
     {
         for (auto* l : { &dspTitle, &isolateTitle, &sceneTitle, &lookTitle, &updatesTitle, &featuresTitle, &layoutTitle, &racksTitle, &sessionAppTitle })
             l->setColour (juce::Label::textColourId, theme::accent);
-        for (auto* l : { &spreadNote, &isolateNote, &midiInfo, &lightNote, &tapFlashNote, &pluginViewNote, &outFollowsNote, &topBarNote, &updateNote, &respreadStatus, &versionLabel,
-                         &featuresNote, &topBarNote })
+        for (auto* l : { &spreadNote, &isolateNote, &midiInfo, &lightNote, &tapFlashNote, &pluginViewNote, &overviewStripsNote, &outFollowsNote, &topBarNote, &updateNote, &respreadStatus, &versionLabel,
+                         &featuresNote, &topBarNote, &liveNote })
             l->setColour (juce::Label::textColourId, theme::textDim);
         for (auto* l : featureNotes)
             l->setColour (juce::Label::textColourId, theme::textDim);
@@ -734,6 +762,8 @@ public:
             t->setToggleState (on, juce::dontSendNotification);
             t->setEnabled (enabled && (cmd::featureOf (id) < 0 || features::has ((features::Feature) cmd::featureOf (id))));
         }
+
+        overviewStrips.setEnabled (features::has (features::liveView));
     }
 
     juce::ApplicationCommandManager* commands = nullptr;
@@ -811,12 +841,12 @@ private:
     AudioDevicePanel devices;
     juce::Label dspTitle, threadsLabel, spreadNote, respreadStatus, spinLabel, isolateTitle, isolateNote, isolateWarning;
     juce::Label sceneTitle, nextLabel, prevLabel, midiInfo;
-    juce::Label lookTitle, lightNote, tapFlashLabel, tapFlashNote, layoutTitle, racksTitle, pluginViewLabel, pluginViewNote, outFollowsNote;
+    juce::Label lookTitle, lightNote, tapFlashLabel, tapFlashNote, layoutTitle, racksTitle, pluginViewLabel, pluginViewNote, outFollowsNote, overviewStripsLabel, overviewStripsNote;
     juce::OwnedArray<juce::ToggleButton> commandToggles;
     juce::ToggleButton outFollows, closeOthers;
-    juce::ComboBox pluginView;
+    juce::ComboBox pluginView, overviewStrips;
     juce::Label updatesTitle, updateNote, versionLabel;
-    juce::Label featuresTitle, featuresNote, topBarNote, sessionAppTitle, sessionAppNote;
+    juce::Label featuresTitle, featuresNote, topBarNote, liveNote, sessionAppTitle, sessionAppNote;
     juce::ToggleButton sessionApp;
     juce::OwnedArray<juce::ToggleButton> featureToggles;
     juce::OwnedArray<juce::Label> featureNotes;
