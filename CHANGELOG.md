@@ -2,6 +2,14 @@
 
 Ogni versione ha la sua sezione `## versione — data`. L'app mostra queste note da sola dopo un aggiornamento (e dal menu StageRack → What's New...); `scripts/release.sh` usa la sezione della versione come note della release su GitHub.
 
+## 0.13.0-beta — in preparazione
+
+- **Vista Live** (concerto e monitor touch): tasto **LIVE**, **Live Rack View** (un rack alla volta, 8 schede plugin con meter e immagine, editor del plugin dentro la finestra, Touch & Slide) e **Second Screen** con la panoramica dei rack a 8, 12 o 16 strisce. Segue i gruppi di modifica come i rack. Si spegne in SETTINGS → Features → *Live view*.
+- **Immagini dei plugin sugli slot** anche per quelli che prima restavano vuoti (FabFilter, Waves, Arturia, soothe…).
+- Corretto un possibile **crash** con Program Change / CC di scena arrivati mentre l'app chiudeva o cambiava sessione.
+- Corretto un possibile crash cambiando tema chiaro/scuro.
+- Il permesso microfono viene ricontrollato ogni 30 secondi (prima 3): l'avviso **NO MIC ACCESS** può restare fino a 30 secondi dopo aver dato il permesso.
+
 ## 0.12.3-beta — 2026-12-02
 
 - **Una sessione con un plugin che crasha all'apertura non fa più crashare l'app ogni volta.** Se StageRack si chiude mentre carica un plugin, al riavvio lo dice e propone di aprire la sessione senza quel plugin e senza gli altri dello stesso pacchetto (es. tutti i Waves AU della stessa WaveShell). Gli slot restano lì con il nome e **NOT LOADED**, la sessione li conserva con le loro impostazioni, e un click sullo slot li riprova. Visto con i plugin Waves della WaveShell 17.1 dopo un aggiornamento del Waves License Engine: crash appena caricati, a ogni apertura della sessione.

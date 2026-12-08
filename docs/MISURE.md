@@ -221,3 +221,13 @@ Misure:
 - **Costo**: CPU totale ~46% → ~76% con 6 plugin a 32 campioni (~5% di un core per plugin), peggior callback ~0.19 → ~0.49 ms. Su macOS 14.4+ il rack aspetta "dormendo" (`os_sync_wait_on_address`) dopo 20 µs; prima era ~+75%. Su macOS più vecchi gira a vuoto: costa di più.
 
 Da usare per i plugin che si sa essere fragili, non per tutti: costa margine. Non provato: plugin che usano MIDI (non passa), sidechain e bus extra (disattivati come sempre), editor dei plugin dal vivo, slice Intel.
+
+## Meter per plugin della vista Live (2026-12-09)
+`--bench-device ... Altoparlanti --multicore-only [--slot-meters]`, De-Feedback VST3, meter accesi su **tutti** i rack (l'app li accende solo sul rack mostrato), due giri per caso.
+
+| Caso | Media callback senza / con | Peggiore senza / con | Callback persi |
+|---|---|---|---|
+| 16 DF @32 | 0,285-0,298 / 0,285-0,288 ms | 0,537-0,545 / 0,541-0,554 ms | 0 / 0 |
+| 12 DF @16 | 0,184 / 0,184-0,186 ms | 0,229-0,254 / 0,222-0,225 ms | 0 / 0 |
+
+Nessun costo misurabile (differenze dentro la variabilità tra un giro e l'altro).

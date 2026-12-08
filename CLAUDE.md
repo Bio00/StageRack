@@ -17,12 +17,12 @@ EXE=build/StageRack_artefacts/Release/StageRack.app/Contents/MacOS/StageRack
 $EXE --selftest                         # + --edit-selftest, --undo-selftest, --device-guard-test
 arch -x86_64 $EXE --selftest            # slice Intel
 $EXE --session-check <file.stagerack>   # compatibilità sessione (4-5 sessioni in ~/Documents)
-$EXE --bench-device VST3 "/Library/Audio/Plug-Ins/VST3/Defeedback.vst3" <racks> <buffer> Altoparlanti --multicore-only [--per-rack N] [--input wav sec] [--buses N|--master-bus] [--noalign] [--nowake]
+$EXE --bench-device VST3 "/Library/Audio/Plug-Ins/VST3/Defeedback.vst3" <racks> <buffer> Altoparlanti --multicore-only [--per-rack N] [--input wav sec] [--buses N|--master-bus] [--noalign] [--nowake] [--seconds N] [--workers N] [--slot-meters]
 scripts/package.sh                      # dist/ firmata ad-hoc + zip
 scripts/release.sh                      # package + test + tag v<versione> + release GitHub (note = sezione CHANGELOG)
 ```
 - `--bench-device` (CoreAudio reale, workgroup vero) è **l'unico benchmark affidabile**; `--bench` offline è pessimista.
-- Altri strumenti CLI (vedi `Source/Main.cpp`): `--plugin-probe`, `--watch-test`, `--spread-test`, `--handover-test`, `--automix-probe`, `--soak`, `--sandbox-test`, `--stress-lifecycle`, `--midi-loop-test`, `--param-probe`, `--tempo-probe`, `--check-update [--download] [--fake-version]`, `--whats-new`, render PNG senza device: `--render-racks <dir> [--routing|--midi|--view n]`, `--render-session`, `--render-settings`, `--render-browser`, `--render-changelog`. `STAGERACK_UI_BENCH=<n>` misura l'interfaccia con n rack; `STAGERACK_UI_SIMLIVE=1` muove meter e automix come con segnale vero (senza, a ingressi muti, nulla si ridisegna); `STAGERACK_PAINT_STATS=1` stampa ridisegni/s di rack e slot.
+- Altri strumenti CLI (vedi `Source/Main.cpp`): `--plugin-probe`, `--watch-test`, `--spread-test`, `--handover-test`, `--automix-probe`, `--soak`, `--sandbox-test`, `--stress-lifecycle`, `--midi-loop-test`, `--param-probe`, `--tempo-probe`, `--thumb-probe`, `--render-session <file> <dir> --live [--strips n]`, `--check-update [--download] [--fake-version]`, `--whats-new`, render PNG senza device: `--render-racks <dir> [--routing|--midi|--view n]`, `--render-session`, `--render-settings`, `--render-browser`, `--render-changelog`. `STAGERACK_UI_BENCH=<n>` misura l'interfaccia con n rack; `STAGERACK_UI_SIMLIVE=1` muove meter e automix come con segnale vero (senza, a ingressi muti, nulla si ridisegna); `STAGERACK_PAINT_STATS=1` stampa ridisegni/s di rack e slot.
 - Flusso: build dopo ogni modifica (`cmake --build build 2>&1 | grep -E "error" -A3`), selftest, bench-device per le prestazioni, verifica a vista. Aggiorna `docs/MANUALE.md` per le funzioni nuove, `CHANGELOG.md` (italiano, `## x.y.z-beta — data` in cima) per le release, e qui solo ciò che serve a lavorare.
 - Repo pubblico github.com/Bio00/StageRack, bundle id `com.bio.stagerack`. Ultima release v0.12.3-beta. Versione = `project VERSION` + `STAGERACK_VERSION_LABEL` in CMake, deve coincidere col tag. Autore commit = noreply GitHub, mai la Gmail.
 - Dati app: `~/Library/Application Support/StageRack/` (`StageRack.settings` XML, `plugins.xml`, `latency.xml`, `dropouts.log`, `Autosave.stagerack`). Sessione di test `~/Documents/StageRack-Test.stagerack`; sessione grande dell'utente `~/Documents/ZSP BIO.stagerack` (20 rack).
@@ -33,8 +33,12 @@ scripts/release.sh                      # package + test + tag v<versione> + rel
 - `Engine/HopAligner`, `CoreWakeAssist`, `Session` (+`LiveRespreader`, undo a snapshot con token, scene, cartelle, istanze parcheggiate + `tidyParkedPlugins`), `Autosave`, `DeviceGuard`, `TempoEngine/TempoOutput/OscInput`, `MidiControl/MidiMap/MidiProfiles`, `DropoutMonitor/DropoutLog`, `SystemHealth.mm`, `RtLock` (attesa limitata), `RtGuard` (rileva malloc nel nostro codice audio), `CoreAudioProbe` (prima chiamata CoreAudio in un processo figlio), `Features.h` (funzioni spegnibili = nascoste e inattive).
 - `Plugins/` — `PluginManager` (scansione out-of-process, cache latenze, `applyInsertDefaults`), `CLAPPluginFormat.mm` (host CLAP nostro), `Sandbox/` (plugin isolati sperimentali), `ParamTwins.h`, `AuWorkgroup.mm`.
 - `Update/` — `Updater` (release GitHub, verifica, installer script), `Changelog`.
-- `UI/` — `MainComponent` (layout, comandi/menu, timer), `RackComponent.cpp` (rack, slot, ParamRow), `TopBar` (blocchi personalizzabili), `SendsPanel`, `PluginBrowser`, `PluginManagerWindow` (SETTINGS a sezioni), `AudioDevicePanel` (Apply), `TempoWindow`, `MidiWindow/MidiMapOverlay`, `AutomixerWindow`, `EditController` (selezione, ⌥/gruppi), `Theme.h`, `ParamSlider.h`, `ValueEntry.h`, `AppMenu.mm`.
+- `UI/` — `MainComponent` (layout, comandi/menu, timer), `RackComponent.cpp` (rack, slot, ParamRow), `TopBar` (blocchi personalizzabili), `SendsPanel`, `PluginBrowser`, `PluginManagerWindow` (SETTINGS a sezioni), `AudioDevicePanel` (Apply), `TempoWindow`, `MidiWindow/MidiMapOverlay`, `RackWindow` (vista Live: `RackView`, `LiveOverview`, Second Screen; interruttore `features::liveView`), `AutomixerWindow`, `EditController` (selezione, ⌥/gruppi), `Theme.h`, `ParamSlider.h`, `ValueEntry.h`, `AppMenu.mm`.
 - Test: `Source/*Test.h` (in `--selftest`: Routing, Tempo, Midi; Edit, Undo, DeviceGuard separati), `Bench.h`.
+
+## Branch
+- `main` = tutto ciò che è approvato. `ui-redesign` = restyling grafico **non ancora approvato** (non unire senza richiesta). `wip/dante-watch` = Dante parcheggiato, da riprendere quando lo chiede l'utente.
+- Dal 2026-12-09 in main (non rilasciata): vista Live + correzioni; CHANGELOG `0.13.0-beta — in preparazione` (mettere data e versione in CMake al momento della release).
 
 ## Scoperte misurate (non ripetere; dettagli in DEV-NOTES)
 - **De-Feedback**: hop rete neurale ogni 192 campioni, latenza 0; quasi tutto il calcolo nel callback dell'hop (0.17-0.45 ms); il VST3 aspetta un thread helper, l'AU no. **EverClean**: hop 192, tutto sul thread audio (~0.3 ms) → @16 impossibile; `Active` Off all'inserimento (lo accende `applyInsertDefaults`); contatore frame si ferma se Off > 40 ms.
@@ -65,6 +69,7 @@ scripts/release.sh                      # package + test + tag v<versione> + rel
 - Icona: `scripts/make-icon.sh` (NSImage via `render-svg.swift`); NON `ICON_BIG` di JUCE né `qlmanage`. Build locali = `AppIcon-Dev.icns`, `package.sh` rimette quella normale.
 
 ## Non verificato / aperto
+- Vista Live: touch screen vero, secondo display vero, audio vero, gruppi di modifica dalla Rack View a mano.
 - Dal vivo con audio vero: vista meter in movimento, EverClean nell'app GUI, automixer con microfoni veri, Dante (scollega/ricollega, cambio scheda dalla sessione).
 - MIDImix vero (numeri CC da memoria), console luci via MIDI/OSC, OSC dalla rete.
 - Molti gesti GUI (⌥/⇧-click, drag nella TopBar, popup OUT con ⌘-click, selettore colore custom, tap da finestra plugin) verificati solo nei test/render.

@@ -17,6 +17,7 @@ AU (v2/v3), VST3, CLAP (host scritto da zero: JUCE non ospita CLAP), LV2. VST2 o
 - **Plugin pesanti a blocchi** (Alpha Labs De-Feedback, Everworks EverClean...): StageRack misura ogni plugin, distribuisce gli "hop" nei callback meno occupati (spread, anche dal vivo senza click) e tiene sveglio un core solo per chi ne ha bisogno. 16 De-Feedback a 32 campioni: 0 callback persi.
 - **Rack** H/V da 8 slot, trim IN, gain, M/S/B, meter, I/O mono/stereo, uscite multiple, rack concatenati, gruppi di latenza A-H.
 - **Bus, send e cartelle** stile Ableton (attivabili per sessione), viste per rack stile Pro Tools.
+- **Vista Live** per concerto e monitor touch (stile finestra Rack di SuperRack): un rack alla volta con l'editor del plugin dentro, secondo schermo con la panoramica dei rack. Si può spegnere.
 - **Automixer** a gain sharing (stile Dugan), gruppi A-D, finestra con i meter.
 - **Snapshot** con richiamo MIDI (Program Change, CC), **tap tempo** (fino a 9 tempi, MIDI clock, OSC, rilevamento dall'audio, uscita MIDI/OSC), **mapping MIDI** di qualsiasi controllo (profili MIDImix, nanoKONTROL2).
 - **Editing**: selezione multipla, ⌥ = modifica tutti i selezionati, gruppi di modifica, drag & drop di plugin e rack, undo/redo, parametri e meter dei plugin sugli slot.
