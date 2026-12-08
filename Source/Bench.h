@@ -529,7 +529,9 @@ inline int runDeviceBenchmark (const juce::StringArray& args)
         // including an IO thread woken late, which the callback's own timing cannot see
         juce::Thread::sleep (2000);
         const auto xruns0 = dev->getXRunCount();
-        juce::Thread::sleep (10000);
+        // --seconds N: longer measuring window (default 10 s) for rare events such as a neighbour's drops
+        const auto secIdx = args.indexOf ("--seconds");
+        juce::Thread::sleep (secIdx >= 0 ? juce::jmax (1, args[secIdx + 1].getIntValue()) * 1000 : 10000);
         const auto xruns = dev->getXRunCount() - xruns0;
         std::cout << "      rack 1 input peak (last 12 s): " << juce::String (juce::Decibels::gainToDecibels (engine.getRack (0).inMeter[0].readAndReset()), 1)
                   << " dBFS, output peak " << juce::String (juce::Decibels::gainToDecibels (engine.getRack (0).outMeter[0].readAndReset()), 1) << " dBFS" << std::endl;
@@ -619,7 +621,9 @@ inline int runDeviceBenchmark (const juce::StringArray& args)
 
     if (! args.contains ("--multicore-only"))
         runFor ("[1 thread]", 0);
-    runFor ("[multicore]", -1);
+    // --workers N: cap the worker threads (default -1 = automatic: P-cores - 1)
+    const auto wkIdx = args.indexOf ("--workers");
+    runFor ("[multicore]", wkIdx >= 0 ? args[wkIdx + 1].getIntValue() : -1);
     dm.closeAudioDevice();
     return 0;
 }
