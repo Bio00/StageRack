@@ -2,7 +2,7 @@
 
 Ogni versione ha la sua sezione `## versione — data`. L'app mostra queste note da sola dopo un aggiornamento (e dal menu StageRack → What's New...); `scripts/release.sh` usa la sezione della versione come note della release su GitHub.
 
-## 0.13.0-beta — in preparazione
+## 0.13.0-beta — 2026-12-09
 
 - **Vista Live** (concerto e monitor touch): tasto **LIVE**, **Live Rack View** (un rack alla volta, 8 schede plugin con meter e immagine, editor del plugin dentro la finestra, Touch & Slide) e **Second Screen** con la panoramica dei rack a 8, 12 o 16 strisce. Segue i gruppi di modifica come i rack. Si spegne in SETTINGS → Features → *Live view*.
 - **Immagini dei plugin sugli slot** anche per quelli che prima restavano vuoti (FabFilter, Waves, Arturia, soothe…).

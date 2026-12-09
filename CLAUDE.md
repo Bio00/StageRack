@@ -24,7 +24,7 @@ scripts/release.sh                      # package + test + tag v<versione> + rel
 - `--bench-device` (CoreAudio reale, workgroup vero) è **l'unico benchmark affidabile**; `--bench` offline è pessimista.
 - Altri strumenti CLI (vedi `Source/Main.cpp`): `--plugin-probe`, `--watch-test`, `--spread-test`, `--handover-test`, `--automix-probe`, `--soak`, `--sandbox-test`, `--stress-lifecycle`, `--midi-loop-test`, `--param-probe`, `--tempo-probe`, `--thumb-probe`, `--render-session <file> <dir> --live [--strips n]`, `--check-update [--download] [--fake-version]`, `--whats-new`, render PNG senza device: `--render-racks <dir> [--routing|--midi|--view n]`, `--render-session`, `--render-settings`, `--render-browser`, `--render-changelog`. `STAGERACK_UI_BENCH=<n>` misura l'interfaccia con n rack; `STAGERACK_UI_SIMLIVE=1` muove meter e automix come con segnale vero (senza, a ingressi muti, nulla si ridisegna); `STAGERACK_PAINT_STATS=1` stampa ridisegni/s di rack e slot.
 - Flusso: build dopo ogni modifica (`cmake --build build 2>&1 | grep -E "error" -A3`), selftest, bench-device per le prestazioni, verifica a vista. Aggiorna `docs/MANUALE.md` per le funzioni nuove, `CHANGELOG.md` (italiano, `## x.y.z-beta — data` in cima) per le release, e qui solo ciò che serve a lavorare.
-- Repo pubblico github.com/Bio00/StageRack, bundle id `com.bio.stagerack`. Ultima release v0.12.3-beta. Versione = `project VERSION` + `STAGERACK_VERSION_LABEL` in CMake, deve coincidere col tag. Autore commit = noreply GitHub, mai la Gmail.
+- Repo pubblico github.com/Bio00/StageRack, bundle id `com.bio.stagerack`. Ultima release v0.13.0-beta. Versione = `project VERSION` + `STAGERACK_VERSION_LABEL` in CMake, deve coincidere col tag. Autore commit = noreply GitHub, mai la Gmail.
 - Dati app: `~/Library/Application Support/StageRack/` (`StageRack.settings` XML, `plugins.xml`, `latency.xml`, `dropouts.log`, `Autosave.stagerack`). Sessione di test `~/Documents/StageRack-Test.stagerack`; sessione grande dell'utente `~/Documents/ZSP BIO.stagerack` (20 rack).
 
 ## Architettura (Source/)
@@ -38,7 +38,6 @@ scripts/release.sh                      # package + test + tag v<versione> + rel
 
 ## Branch
 - `main` = tutto ciò che è approvato. `ui-redesign` = restyling grafico **non ancora approvato** (non unire senza richiesta). `wip/dante-watch` = Dante parcheggiato, da riprendere quando lo chiede l'utente.
-- Dal 2026-12-09 in main (non rilasciata): vista Live + correzioni; CHANGELOG `0.13.0-beta — in preparazione` (mettere data e versione in CMake al momento della release).
 
 ## Scoperte misurate (non ripetere; dettagli in DEV-NOTES)
 - **De-Feedback**: hop rete neurale ogni 192 campioni, latenza 0; quasi tutto il calcolo nel callback dell'hop (0.17-0.45 ms); il VST3 aspetta un thread helper, l'AU no. **EverClean**: hop 192, tutto sul thread audio (~0.3 ms) → @16 impossibile; `Active` Off all'inserimento (lo accende `applyInsertDefaults`); contatore frame si ferma se Off > 40 ms.
@@ -69,7 +68,7 @@ scripts/release.sh                      # package + test + tag v<versione> + rel
 - Icona: `scripts/make-icon.sh` (NSImage via `render-svg.swift`); NON `ICON_BIG` di JUCE né `qlmanage`. Build locali = `AppIcon-Dev.icns`, `package.sh` rimette quella normale.
 
 ## Non verificato / aperto
-- Vista Live: touch screen vero, secondo display vero, audio vero, gruppi di modifica dalla Rack View a mano.
+- Vista Live: touch screen vero, secondo display vero, audio vero, gruppi di modifica da Overview, fader e inserimento/rimozione (dalla Rack View provati BYPASS e MUTE).
 - Dal vivo con audio vero: vista meter in movimento, EverClean nell'app GUI, automixer con microfoni veri, Dante (scollega/ricollega, cambio scheda dalla sessione).
 - MIDImix vero (numeri CC da memoria), console luci via MIDI/OSC, OSC dalla rete.
 - Molti gesti GUI (⌥/⇧-click, drag nella TopBar, popup OUT con ⌘-click, selettore colore custom, tap da finestra plugin) verificati solo nei test/render.
