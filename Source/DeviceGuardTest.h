@@ -102,8 +102,21 @@ private:
             check (dev == nullptr && guard->getStatus().startsWith ("Waiting for StageRack Test Interface"),
                    "missing interface: no fallback device, status \"" + guard->getStatus() + "\"");
         else if (step == 2)
-            check (dev == nullptr && asked == 1 && guard->getStatus().isNotEmpty(),
-                   "no choice yet: built-in default closed, user asked once (" + juce::String (asked) + ")");
+        {
+            // the first-run question exists only when a system default (input or output) is built-in;
+            // otherwise (a display, an interface) the guard rightly stays quiet
+            juce::AudioDeviceManager probe;
+            probe.initialise (64, 64, nullptr, true);   // inputs too: a built-in mic counts
+            const auto s = probe.getAudioDeviceSetup();
+            const bool defaultIsBuiltIn = DeviceGuard::involvesBuiltIn (s);
+            probe.closeAudioDevice();
+
+            if (defaultIsBuiltIn)
+                check (dev == nullptr && asked == 1 && guard->getStatus().isNotEmpty(),
+                       "no choice yet: built-in default closed, user asked once (" + juce::String (asked) + ")");
+            else
+                check (asked == 0, "no choice yet: system default is not built-in (" + s.inputDeviceName + " / " + s.outputDeviceName + "), no question (skipped)");
+        }
         else if (step == 3)
             check (speakers.isEmpty() || (dev != nullptr && ! engine->outputsBlocked && guard->getStatus().isEmpty()),
                    "built-in chosen explicitly (" + speakers + "): open, outputs allowed");

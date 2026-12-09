@@ -510,6 +510,10 @@ inline int runDeviceBenchmark (const juce::StringArray& args)
     std::cout << found[0]->name << " x" << numRacks << " on '" << dev->getName() << "' "
               << dev->getCurrentBufferSizeSamples() << " smp @ " << dev->getCurrentSampleRate() << std::endl;
 
+    // --slot-meters: per-plugin meters of the Live view on EVERY rack (the app only does the one shown)
+    for (int r = 0; r < engine.getNumRacks(); ++r)
+        engine.getRack (r).slotMetersOn = args.contains ("--slot-meters");
+
     auto runFor = [&] (const char* label, int workers)
     {
         engine.presetWorkerThreads (workers);
@@ -529,7 +533,9 @@ inline int runDeviceBenchmark (const juce::StringArray& args)
         // including an IO thread woken late, which the callback's own timing cannot see
         juce::Thread::sleep (2000);
         const auto xruns0 = dev->getXRunCount();
-        juce::Thread::sleep (10000);
+        // --seconds N: longer measuring window (default 10 s) for rare events such as a neighbour's drops
+        const auto secIdx = args.indexOf ("--seconds");
+        juce::Thread::sleep (secIdx >= 0 ? juce::jmax (1, args[secIdx + 1].getIntValue()) * 1000 : 10000);
         const auto xruns = dev->getXRunCount() - xruns0;
         std::cout << "      rack 1 input peak (last 12 s): " << juce::String (juce::Decibels::gainToDecibels (engine.getRack (0).inMeter[0].readAndReset()), 1)
                   << " dBFS, output peak " << juce::String (juce::Decibels::gainToDecibels (engine.getRack (0).outMeter[0].readAndReset()), 1) << " dBFS" << std::endl;
@@ -619,7 +625,9 @@ inline int runDeviceBenchmark (const juce::StringArray& args)
 
     if (! args.contains ("--multicore-only"))
         runFor ("[1 thread]", 0);
-    runFor ("[multicore]", -1);
+    // --workers N: cap the worker threads (default -1 = automatic: P-cores - 1)
+    const auto wkIdx = args.indexOf ("--workers");
+    runFor ("[multicore]", wkIdx >= 0 ? args[wkIdx + 1].getIntValue() : -1);
     dm.closeAudioDevice();
     return 0;
 }
@@ -730,6 +738,23 @@ inline int runSelfTest()
         for (int k = 0; k < 20; ++k) runBlock (e, 1.0f, false);
         check (std::abs (out.getSample (0, bs - 1) - juce::Decibels::decibelsToGain (-6.0f)) < 0.01f,
                "input gain -6 dB (" + juce::String (out.getSample (0, bs - 1), 3) + ")");
+
+        // per-plugin meters (Rack view): measured only while the rack is shown
+        {
+            AudioEngine e2;
+            auto& m = e2.addRack();
+            m.inputChannel = 0; m.stereoInput = false; m.outputChannel = 0;
+            m.setPlugin (0, std::make_unique<TwinTestPlugin>());   // passes the audio through
+            e2.prepare (sr, bs, {});
+            for (int k = 0; k < 5; ++k) runBlock (e2, 0.5f, false);
+            const auto off = m.getSlot (0).outMeter[0].readAndReset();
+            m.slotMetersOn = true;
+            for (int k = 0; k < 5; ++k) runBlock (e2, 0.5f, false);
+            const auto on = m.getSlot (0).outMeter[0].readAndReset();
+            check (off == 0.0f && std::abs (on - 0.5f) < 0.01f,
+                   "plugin meter: idle unless shown, then the plugin's output (" + juce::String (on, 3) + ")");
+            e2.audioDeviceStopped();
+        }
 
         e.masterMuted = true;
         for (int k = 0; k < 20; ++k) runBlock (e, 1.0f, false);
