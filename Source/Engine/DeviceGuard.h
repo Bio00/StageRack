@@ -40,6 +40,21 @@ public:
     /** Message for the top bar while no allowed device is open ("Waiting for X..."), else empty. */
     juce::String getStatus() const                                 { return status; }
 
+    /** Opens nothing at all (after repeated crashes, see Guardian.h): the status says why and the
+        device stays closed until startNow(). Use instead of start(). */
+    void hold (const juce::String& message);
+    bool isHeld() const noexcept                                   { return held; }
+
+    /** Show mode option: reopen the interface by itself when it comes back (default). Off: the
+        status says it is back and startNow() reopens it. */
+    void setAutoReopen (bool on)                                   { autoReopen = on; }
+
+    /** True when the user has something to start by hand (held, or waiting with auto reopen off). */
+    bool canStartNow() const noexcept                              { return held || (! autoReopen && status.isNotEmpty()); }
+
+    /** The user asks for the audio now: leaves the hold, or reopens the preferred device. */
+    void startNow();
+
     /** Called when the preferred state changed (to save it). */
     std::function<void (const juce::XmlElement&)> onPreferredChanged;
 
@@ -65,7 +80,7 @@ private:
     juce::AudioDeviceManager& dm;
     std::unique_ptr<juce::XmlElement> preferred;
     juce::String status;
-    bool builtInConfirmed = false, asking = false, started = false;
+    bool builtInConfirmed = false, asking = false, started = false, held = false, autoReopen = true, manualOpen = false;
     int ownChanges = 0;          // change messages caused by us, not by the user
     bool listChanged = false;    // the next change message comes from a device list change
     juce::Array<juce::AudioIODeviceType*> watchedTypes;

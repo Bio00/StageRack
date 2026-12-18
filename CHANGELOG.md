@@ -1,6 +1,30 @@
 # Novità di StageRack
 
-Ogni versione ha la sua sezione `## versione — data`. L'app mostra queste note da sola dopo un aggiornamento (e dal menu StageRack → What's New...); `scripts/release.sh` usa la sezione della versione come note della release su GitHub.
+Le versioni prima della 0.12.0 sono riassunte in `docs/STORIA-FUNZIONI.md`. Ogni versione ha la sua sezione `## versione — data`. L'app mostra queste note da sola dopo un aggiornamento (e dal menu StageRack → What's New...); `scripts/release.sh` usa la sezione della versione come note della release su GitHub.
+
+## 0.14.2-beta — 2026-12-18
+
+Versione di consolidamento: più stabilità dal vivo, strumenti di misura nell'app, un modo semplice per segnalare un problema e la repo ripulita per la pubblicazione. Chi ha la 0.14.1 si aggiorna da solo.
+
+### Motore e stabilità
+- **Freno sull'aggiunta di rack**: aggiungere o duplicare rack (anche ⌘D a raffica) con la CPU già quasi piena — carico previsto oltre il 50% del buffer, o drop veri in corso — viene rifiutato con un avviso ("CPU nearly full") invece di far cadere l'audio di tutti i rack. Prova: 150 duplicazioni di fila a 16 campioni sulla scheda del Mac si fermano a ~73 rack.
+- **Contatore dei drop a colori**: nel blocco DSP della barra in alto ogni tipo ha il suo colore — **LATE** (rosso: la nostra elaborazione ha superato il buffer), **SKIP** (arancione: CoreAudio ci ha chiamati in ritardo, stallo di scheda o sistema), **Si** (viola: blocco di silenzio mentre si modificavano i rack). Click sulla riga di stato: legenda con i numeri, *Reset counters*, *Show log*.
+- **dropouts.log più leggibile**: dei burst si scrivono le prime 3 righe di ogni secondo e un riepilogo del resto; l'intestazione dice data di build, percorso dell'app, workgroup, altre copie di StageRack aperte, ore dall'accensione del Mac.
+- **Rete di sicurezza del wake assist**: se un plugin con l'hop nel callback aspetta a lungo per 50 hop di fila, l'assist si accende da solo anche se le sonde non l'avevano deciso.
+- **Bypass del rack senza scatto**: il bypass dell'intero rack (tasto IN/BYPASS, MIDI) è ora una dissolvenza di 10 ms invece di un taglio netto; a bypass completo l'uscita è identica bit per bit all'ingresso.
+- **2ND STAGERACK**: avviso nella barra in alto se è aperta un'altra copia di StageRack (due copie insieme si dividono scheda e core e falsano tutto).
+- **Isolamento dei plugin** (SETTINGS → Features → *Plugin isolation*, spento di default; poi SETTINGS → Performance → *Plugin isolation*): ogni plugin può girare in un processo separato, così un crash del plugin non ferma l'audio degli altri rack. Modalità Off / solo i plugin scelti e quelli instabili / tutti; liste "sempre isolati" e "mai isolati"; riavvio automatico con lo stato salvato e limite di riavvii; log (`isolation.log`); badge ISO / ISO RESTARTING / ISO DOWN sullo slot. Nessuna latenza aggiunta; costa CPU e RAM (vedi manuale).
+- **Riavvio automatico dopo un crash**: un piccolo guardiano (lo stesso eseguibile, senza icona nel Dock) rileva la morte anomala dell'app e la riapre da solo con l'ultima sessione (l'Autosave viene ripristinato senza domande) e l'audio acceso. Dopo 3 crash in 2 minuti riapre a **motore fermo**, dopo 6 rinuncia. Uscita normale (⌘Q, kill, Ctrl-C) = nessun riavvio. Impostazioni e log (`crashes.log`) in SETTINGS → *Crash restart*; interruttore in Features.
+- **Modalità Show** (*Audio → Show Mode*, ⌘⌥B): niente sleep del Mac, schermo acceso, Time Machine fermato, avviso se Spotlight indicizza, Wi-Fi spento solo dopo conferma e riacceso alla fine. Ogni voce è una casella in SETTINGS → *Show mode*; può partire da sola all'avvio. Interruttore in Features.
+- **Batteria di qualità del suono** (`--audio-quality-test`, nessun audio sulle casse): nullità (tutto in bypass = identico bit per bit, latenza 0), continuità (nessun scatto, buco o NaN mentre si duplica, toglie, bypassa, cambia scena o fader) e anello di feedback virtuale.
+- **Test prestazioni e latenza dentro l'app** (SETTINGS → Performance → «Performance & latency test…»). Prestazioni: carico della sessione aperta sulla scheda vera, in silenzio, con rumore di prova o con gli ingressi veri; oppure N rack di un plugin in un processo a parte. Risultato: media/mediana/p99/peggiore contro il budget del buffer, callback oltre budget, margine, CPU per thread, rack più pesanti, istogramma, verdetto OK / AL LIMITE / INSUFFICIENTE con il buffer consigliato. Latenza: loopback uscita→cavo→ingresso con rumore, sweep o click, scomposta in latenza del driver, buffer e resto. Cronologia, esportazione testo/JSON, rapporto in `~/Documents/StageRack Reports/`.
+
+### Segnalare un problema
+- **menu StageRack → Report a Problem…** (anche da File e da SETTINGS → Updates): mostra un rapporto breve — versione, Mac, scheda audio, nomi dei plugin in uso, fine del log dei dropout, ultimo crash — **con nome utente, nome del computer e percorsi già tolti**, e solo dopo ti lascia copiarlo, salvarlo come zip o aprire una issue GitHub precompilata. Non parte niente da solo: nessuna telemetria. La sessione, le impostazioni e i file audio non sono mai inclusi.
+- Dopo una chiusura anomala, all'avvio successivo l'app chiede se vuoi segnalarla.
+
+### Repo
+- Licenza e note legali (`LICENSE`, `NOTICE.md`, `PRIVACY.md`, `SECURITY.md`, `CONTRIBUTING.md`), README in inglese e in italiano, storia delle funzioni delle versioni precedenti in `docs/STORIA-FUNZIONI.md`.
 
 ## 0.13.0-beta — 2026-12-09
 

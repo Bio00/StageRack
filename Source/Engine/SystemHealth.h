@@ -28,7 +28,12 @@ int micAccess();
 /** Asks for microphone access if it was never asked (shows the system prompt), message thread. */
 void requestMicAccess();
 
-/** Short text of what is wrong right now ("LOW POWER MODE", "HOT", "LOW MEMORY", "NO MIC ACCESS"), empty if all is well. */
+/** Other StageRack apps running (another copy, or a dev and an official build): they would share the
+    audio device and the cores and falsify everything. Our own helpers (scanner, sandbox, guardian,
+    probes: children of a StageRack) do not count. Cheap (a process list), cached for 10 s. Message thread. */
+int otherStageRackCount();
+
+/** Short text of what is wrong right now ("LOW POWER MODE", "HOT", "2ND STAGERACK", "LOW MEMORY", "NO MIC ACCESS"), empty if all is well. */
 juce::String problems();
 
 } // namespace stagerack::systemhealth

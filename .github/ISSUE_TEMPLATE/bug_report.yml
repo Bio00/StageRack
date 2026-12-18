@@ -1,0 +1,21 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please use **StageRack menu → Report a Problem…** in the app: it builds this information with your name and paths removed. Issues are public: do not attach sessions or files with private data.
+  - type: textarea
+    id: what
+    attributes: { label: What happened?, description: What you did, what you expected, what you saw }
+    validations: { required: true }
+  - type: textarea
+    id: report
+    attributes: { label: Report from the app, render: text }
+  - type: input
+    id: buffer
+    attributes: { label: Audio interface and buffer size }
+  - type: input
+    id: plugins
+    attributes: { label: Plugin(s) involved (name, format AU/VST3/CLAP, version) }

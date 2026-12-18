@@ -1,5 +1,6 @@
 #include "Session.h"
 #include "MidiControl.h"
+#include "../Plugins/Sandbox/IsolationPolicy.h"
 #include <deque>
 
 namespace stagerack
@@ -748,6 +749,9 @@ void Session::setRackHiddenSections (Rack& r, int hidden)
 
 void Session::addRacks (int count, bool stereoInputs)
 {
+    if (addGuard && ! addGuard (count))
+        return;
+
     int nextIn = 0, out = 0;
     bool stereoOut = true;
 
@@ -1323,7 +1327,7 @@ void Session::loadPluginFromTree (Rack& r, int slot, const juce::ValueTree& pt, 
     if (! known)
         return;
 
-    if (plugins.isCrashOnLoad (*known) && ! PluginManager::isolatePlugins.load())
+    if (plugins.isCrashOnLoad (*known) && ! sandbox::IsolationPolicy::shouldIsolate (*known, true))
     {
         holdPlugin (r, slot, pt);
         return;
@@ -1431,6 +1435,9 @@ Rack& Session::createRackFromTree (const juce::ValueTree& rt, int insertIndex)
 
 void Session::duplicateRacks (const juce::Array<int>& rackIds)
 {
+    if (addGuard && ! addGuard (rackIds.size()))
+        return;
+
     int insertAt = -1;
     std::vector<juce::ValueTree> copies;
 

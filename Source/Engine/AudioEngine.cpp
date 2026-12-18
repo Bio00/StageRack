@@ -1058,6 +1058,7 @@ void AudioEngine::audioDeviceAboutToStart (juce::AudioIODevice* device)
     // the IO workgroup, handed to the Audio Units that ask for it (see AuWorkgroup.h);
     // callbacks are stopped here, so the old one can go
     auwg::releaseWorkgroup (auwg::current.exchange (auwg::copyDeviceWorkgroup (device->getName())));
+    auwg::noteChange();
 
     {
         DeviceChannels c { device->getInputChannelNames(), device->getOutputChannelNames(),
@@ -1532,6 +1533,14 @@ void AudioEngine::audioDeviceIOCallbackWithContext (const float* const* inputs, 
         const auto misses = rt::lockMisses.load (std::memory_order_relaxed);
         const bool rackSilent = misses != seenLockMisses;
         seenLockMisses = misses;
+
+        // test diagnostics: the worst callback since the last reset, and what the heaviest rack took in that same callback
+        // (the difference is the engine's own work: lock waits, graph, mixing)
+        if (const auto ms = (float) (elapsed * 1000.0); ms > diagWorstMs.load (std::memory_order_relaxed))
+        {
+            diagWorstMs.store (ms, std::memory_order_relaxed);
+            diagWorstRackMs.store (heaviestMs, std::memory_order_relaxed);
+        }
 
         dropouts.note (callbackIndex, context.hostTimeNs != nullptr ? *context.hostTimeNs : (juce::uint64) 0,
                        numSamples, sampleRate, elapsed, heaviestId, heaviestMs, rackSilent);

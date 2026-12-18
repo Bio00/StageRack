@@ -231,3 +231,28 @@ Da usare per i plugin che si sa essere fragili, non per tutti: costa margine. No
 | 12 DF @16 | 0,184 / 0,184-0,186 ms | 0,229-0,254 / 0,222-0,225 ms | 0 / 0 |
 
 Nessun costo misurabile (differenze dentro la variabilità tra un giro e l'altro).
+
+## Motore 0.14 (2026-12-15)
+M4 Pro, De-Feedback 1.1.4, scheda del Mac o un'interfaccia USB, `--bench-device` e `--audio-quality-test` (tutto in memoria, nessun audio sulle casse).
+
+| Prova | Esito |
+|---|---|
+| 2 rack @16 con core in sonno profondo emulato (`--wake-probes 1000000`) | prima 12047 oltre il budget in 30 s (hop 0,56 ms); con la rete di sicurezza 0 (hop 0,17 ms) |
+| 8 rack De-Feedback AU @16, cambi di workgroup continui, 30 s | `waitIdle` bloccante: 5665 oltre il budget, worst 1,74 ms; non bloccante: 0, worst 0,32 ms |
+| Duplica/rimuovi 10-12 rack (4→14), anche con core in sonno | 0 LATE/SKIPPED/SILENT |
+| 41 rack @16 sulla scheda del Mac | carico medio e picco 0,30, 2 LATE in 50 s; ~0,0075 di carico per rack, primi drop verso 80 rack |
+| 150 duplicazioni di fila @16 (GUI) | col freno: si ferma a ~73 rack |
+
+
+Qualità del suono (`--audio-quality-test`):
+
+| Prova | Esito |
+|---|---|
+| Nullità con tutto in bypass (rumore, parlato, a plugin attivi, intero rack) | identico bit per bit, latenza 0 (con fader a −6 dB il confronto vede la differenza) |
+| Continuità durante le modifiche, 32 e 16, 8 ripetizioni | 0 scatti, 0 buchi, 0 NaN, 0 denormali, 0 callback persi |
+| Margine di feedback, stanza lunga (VST3 / AU in StageRack / plugin da solo in host nudo) | +16 / +16 / +16 dB; stanza corta +7 contro +6 da solo; 2 microfoni in parallelo +10 contro +6 |
+| Fischio | −22,2 dB (−10 dB in 40 ms) contro −19,3 dB da solo |
+| Parlato, distanza spettrale | 0,92 dB contro 0,88 da solo |
+| Bypass del rack | era un taglio netto (derivata seconda 165-276× i dintorni); ora dissolvenza di 10 ms |
+
+Aperto: la sostituzione di un plugin è un taglio netto tra due istanze (−37…−49 dBFS con segnale a −20 dBFS).

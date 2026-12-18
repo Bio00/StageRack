@@ -59,9 +59,8 @@ public:
     /** Tests: the marker file. */
     static juce::File getLoadingMarkerFile();
 
-    /** EXPERIMENTAL (setting "isolatePlugins"): plugins created from now on run in a child process
-        (sandbox::SandboxedPlugin). */
-    static inline std::atomic<bool> isolatePlugins { false };
+    /** Plugin isolation (child process per plugin): see sandbox::IsolationPolicy for the settings and
+        the decision (shouldIsolate), used by createPlugin. Default off. */
 
     /** Finds a known plugin from a saved description (matching by uid/identifier). */
     std::optional<juce::PluginDescription> findKnown (const juce::PluginDescription&) const;

@@ -82,6 +82,30 @@ bool DeviceGuard::isAllowed() const
     return builtInConfirmed || matchesPreferred (s) || ! involvesBuiltIn (s);
 }
 
+void DeviceGuard::hold (const juce::String& message)
+{
+    engine.isDeviceAllowed = [this] { return isAllowed(); };
+    held = true;
+    status = message;
+    dm.addChangeListener (this);   // a device the user picks in Settings ends the hold
+}
+
+void DeviceGuard::startNow()
+{
+    if (held)
+    {
+        held = false;
+        status = {};
+        start();
+        return;
+    }
+
+    lastOpenAttempt = 0;
+    manualOpen = true;
+    evaluate (false);
+    manualOpen = false;
+}
+
 void DeviceGuard::start()
 {
     engine.isDeviceAllowed = [this] { return isAllowed(); };
@@ -146,6 +170,13 @@ bool DeviceGuard::requestDevice (const juce::XmlElement& state)
         return false;
     }
 
+    if (held)   // a session names its device while the audio is held: remember it, open nothing
+    {
+        if (onPreferredChanged != nullptr)
+            onPreferredChanged (*preferred);
+        return true;
+    }
+
     lastOpenAttempt = 0;
     openPreferred();
 
@@ -183,6 +214,9 @@ void DeviceGuard::evaluate (bool userChange)
     const auto setup = dm.getAudioDeviceSetup();
     auto* dev = dm.getCurrentAudioDevice();
 
+    if (held && ! (userChange && dev != nullptr))
+        return;   // audio held after crashes: nothing opens until the user says so
+
     // a device that stopped on its own is not a choice: only an open device is
     if (userChange && dev != nullptr)
     {
@@ -204,6 +238,7 @@ void DeviceGuard::evaluate (bool userChange)
 
         engine.outputsBlocked = false;
         status = {};
+        held = false;   // the user picked a device by hand: that is "start the audio"
         return;
     }
 
@@ -216,7 +251,7 @@ void DeviceGuard::evaluate (bool userChange)
             return;
         }
 
-        if (preferredIsAvailable())
+        if ((autoReopen || manualOpen) && preferredIsAvailable())
         {
             openPreferred();
 
@@ -232,7 +267,8 @@ void DeviceGuard::evaluate (bool userChange)
         if (dm.getCurrentAudioDevice() != nullptr && ! matchesPreferred (dm.getAudioDeviceSetup()))
             closeDevice();
 
-        status = "Waiting for " + preferredName();
+        status = (autoReopen || ! preferredIsAvailable()) ? "Waiting for " + preferredName()
+                                                         : preferredName() + " is back: Audio > Start Audio";
         return;
     }
 

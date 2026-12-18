@@ -50,6 +50,7 @@ public:
         iso->setStateInformation (state.getData(), (int) state.getSize());
 
         nullTest ("null test (same state, same input)");
+        toneTest();
         startTimer (100);
         return 0;
     }
@@ -57,7 +58,7 @@ public:
 private:
     const juce::StringArray args;
     static constexpr double sr = 48000.0;
-    int bs = 32, ticks = 0, step = 0, failures = 0, crashTick = 0, paramIndex = -1;
+    int restartsBeforeHang = 0, hangStartTick = 0, bs = 32, ticks = 0, step = 0, failures = 0, crashTick = 0, paramIndex = -1;
     juce::PluginDescription desc;
     std::unique_ptr<juce::AudioPluginInstance> local;
     std::unique_ptr<sandbox::SandboxedPlugin> iso;
@@ -107,6 +108,33 @@ private:
                   << juce::String (1000.0 * sumRt / blocks, 1) << " us, max " << juce::String (1000.0 * maxRt, 1)
                   << " us, dry blocks " << (int) iso->getDryBlocks() << std::endl;
         check (worstDiff == 0.0 && iso->getDryBlocks() == dryAtRestart, label + ": bit-identical to the plugin in process");
+    }
+
+    /** A steady tone (what a feedback howl looks like): the plugin must act on it the same way in
+        both places (peak of the last second). */
+    void toneTest()
+    {
+        iso->setWaitFractionForTests (1000.0);
+        struct Restore { sandbox::SandboxedPlugin& p; ~Restore() { p.setWaitFractionForTests (0.8); } } restore { *iso };
+        local->reset(); iso->reset();
+        juce::Thread::sleep (100);
+        const int chans = juce::jmax (local->getTotalNumInputChannels(), local->getTotalNumOutputChannels());
+        juce::MidiBuffer midi;
+        const int blocks = (int) (6.0 * sr / bs);
+        double phase = 0, peakL = 0, peakI = 0, peakIn = 0;
+        for (int k = 0; k < blocks; ++k)
+        {
+            juce::AudioBuffer<float> a (chans, bs);
+            for (int i = 0; i < bs; ++i, phase += 2 * juce::MathConstants<double>::pi * 1000.0 / sr)
+                for (int c = 0; c < chans; ++c) a.setSample (c, i, 0.1f * (float) std::sin (phase));
+            juce::AudioBuffer<float> b; b.makeCopyOf (a);
+            local->processBlock (a, midi);
+            iso->processBlock (b, midi);
+            if (k > blocks - (int) (sr / bs))
+                for (int i = 0; i < bs; ++i) { peakL = juce::jmax (peakL, (double) std::abs (a.getSample (0, i))); peakI = juce::jmax (peakI, (double) std::abs (b.getSample (0, i))); peakIn = 0.1; }
+        }
+        std::cout << "  tone 1 kHz, 6 s: peak in " << peakIn << ", in process " << peakL << ", isolated " << peakI << std::endl;
+        check (std::abs (peakL - peakI) < 1.0e-4, "tone test: same reduction in process and isolated");
     }
 
     float processOne (bool& wasDry)
@@ -237,7 +265,46 @@ private:
             for (int k = 0; k < 20; ++k) processOne (dryAfter);
             std::cout << "  hang 300 ms: " << dryCount << " of " << blocks << " blocks dry, late " << (int) iso->getLateBlocks() << std::endl;
             check (dryCount > 0 && ! dryAfter, "a hung plugin: its blocks pass dry meanwhile, then it resumes");
-            finish();
+            restartsBeforeHang = iso->getRestartCount();
+            iso->hangChildForTests (60000);   // stuck for good: the watchdog must kill it after 2 s and restart it
+            juce::Thread::sleep (30);
+            hangStartTick = ticks;
+            step = 4;
+            return;
+        }
+
+        if (step == 4)
+        {
+            bool dry;
+            const bool back = iso->getRestartCount() > restartsBeforeHang && iso->isChildAlive();
+            if (! back)
+                processOne (dry);   // blocks keep coming (the watchdog needs a request that stays unanswered)
+            if (back)
+            {
+                std::cout << "  stuck for good: killed and back after " << (ticks - hangStartTick) * 100 << " ms" << std::endl;
+                check (true, "a plugin stuck for good is killed by the watchdog and restarted");
+                juce::Thread::sleep (200);
+                // the twin ran blocks the isolated one never saw: same state + reset on both, then compare
+                juce::MemoryBlock st;
+                iso->getStateInformation (st);
+                {
+                    juce::AudioPluginFormatManager fm;   // a fresh twin, like the restarted one (hop phase starts at 0)
+                    PluginManager::addAllFormats (fm);
+                    juce::String err;
+                    local = fm.createPluginInstance (desc, sr, bs, err);
+                    Rack::configurePlugin (*local, sr, bs);
+                    local->setStateInformation (st.getData(), (int) st.getSize());
+                }
+                juce::Thread::sleep (100);
+                dryAtRestart = iso->getDryBlocks();
+                nullTest ("after the watchdog restart");
+                finish();
+            }
+            else if (ticks - hangStartTick > 150)
+            {
+                check (false, "the watchdog restarted a stuck plugin within 15 s");
+                finish();
+            }
         }
     }
 

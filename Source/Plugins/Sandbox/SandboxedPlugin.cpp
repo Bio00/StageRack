@@ -1,11 +1,28 @@
 #include "SandboxedPlugin.h"
 #include "SandboxShared.h"
+#include "WorkgroupShare.h"
 #include "../../Engine/RtLock.h"
 #include "../../Engine/RtGuard.h"
 #include <map>
+#include <signal.h>
 
 namespace stagerack::sandbox
 {
+
+namespace
+{
+    juce::CriticalSection registryLock;
+    std::vector<SandboxedPlugin*>& registry() { static std::vector<SandboxedPlugin*> r; return r; }
+}
+
+void IsolationPolicy::restartAllFailed()
+{
+    std::vector<SandboxedPlugin*> all;
+    { const juce::ScopedLock sl (registryLock); all = registry(); }
+    for (auto* p : all)
+        if (p->getStatus() == SandboxedPlugin::Status::down)
+            p->retryNow();
+}
 
 //==============================================================================
 /** One child process: pipe (control) + shared memory (audio). */
@@ -13,9 +30,18 @@ class Link final : public juce::ChildProcessCoordinator
 {
 public:
     std::unique_ptr<Channel> channel;
+    std::unique_ptr<wg::Server> workgroupServer;                    // the device workgroup for the child's audio thread
     std::function<void()> onLost;                                   // any thread
     std::function<void (const juce::ValueTree&)> onEvent;           // any thread
     std::atomic<bool> lost { false };
+    std::atomic<int> childPid { 0 };
+
+    /** A child stuck for good never closes the pipe: kill it, the usual lost-connection path restarts it. */
+    void killChild()
+    {
+        if (const int pid = childPid.load(); pid > 1)
+            ::kill ((pid_t) pid, SIGKILL);
+    }
 
     ~Link() override
     {
@@ -34,6 +60,10 @@ public:
         const auto name = "srk" + juce::String (getpid()) + "_" + juce::String (counter++);
         channel = Channel::create (name);
         if (channel == nullptr) { error = "cannot create shared memory"; return false; }
+        // measured 2026-12-10: joining the device workgroup made the child LATE more often (4 DF @32: ~5000 late blocks
+        // of 22000 against ~0-1300 without): off unless STAGERACK_ISO_WG is set (see DEV-NOTES)
+        if (juce::SystemStats::getEnvironmentVariable ("STAGERACK_ISO_WG", {}).isNotEmpty())
+            workgroupServer = std::make_unique<wg::Server> (name);
 
         if (! launchWorkerProcess (juce::File::getSpecialLocation (juce::File::currentExecutableFile), commandLineId, 10000, 0))
         {
@@ -122,7 +152,13 @@ static juce::ValueTree loadMessage (const juce::PluginDescription& desc, const L
     return m;
 }
 
-static constexpr int loadTimeoutMs = 60000;   // some plugins (shell plugins, licences) take long
+static constexpr int loadTimeoutMs = 60000;
+
+static void rememberPid (Link& l, const juce::ValueTree& reply)
+{
+    if (reply.isValid() && reply.hasProperty ("pid"))
+        l.childPid = (int) reply["pid"];
+}   // some plugins (shell plugins, licences) take long
 
 //==============================================================================
 class SandboxedPlugin::Param final : public juce::AudioPluginInstance::HostedParameter
@@ -267,6 +303,7 @@ SandboxedPlugin::SandboxedPlugin (const juce::PluginDescription& d, const juce::
     };
 
     spinMicros = defaultSpinMicros.load();
+    { const juce::ScopedLock sl (registryLock); registry().push_back (this); }
     active = link.get();
     alive = true;
     startTimerHz (30);
@@ -275,6 +312,7 @@ SandboxedPlugin::SandboxedPlugin (const juce::PluginDescription& d, const juce::
 SandboxedPlugin::~SandboxedPlugin()
 {
     destroying = true;
+    { const juce::ScopedLock sl (registryLock); registry().erase (std::remove (registry().begin(), registry().end(), this), registry().end()); }
     stopTimer();
     aliveToken.reset();
     alive = false;
@@ -290,6 +328,7 @@ std::unique_ptr<SandboxedPlugin> SandboxedPlugin::createBlocking (const juce::Pl
         return {};
 
     const auto r = link->call (loadMessage (desc, *link, sr, bs, {}), loadTimeoutMs);
+    rememberPid (*link, r);
     if (! r.isValid()) { error = "the sandbox process did not answer"; return {}; }
     if (r.hasProperty ("error")) { error = r["error"].toString(); return {}; }
 
@@ -312,6 +351,7 @@ void SandboxedPlugin::createAsync (const juce::PluginDescription& desc, double s
         if (link->start (error))
         {
             r = link->call (loadMessage (desc, *link, sr, bs, {}), loadTimeoutMs);
+            rememberPid (*link, r);
             if (! r.isValid())             error = "the sandbox process did not answer";
             else if (r.hasProperty ("error")) error = r["error"].toString();
         }
@@ -360,6 +400,10 @@ void SandboxedPlugin::prepareToPlay (double sr, int bs)
 
 void SandboxedPlugin::releaseResources()
 {
+    // the rack calls release then prepare with the SAME rate and block (re-prepare, hop phase reset):
+    // the next prepareToPlay must reach the child, or its plugin stays released
+    preparedRate = 0.0;
+    preparedBlock = 0;
     if (auto* l = active.load()) l->post (juce::ValueTree ("release"));
 }
 
@@ -368,10 +412,18 @@ void SandboxedPlugin::reset()
     if (auto* l = active.load()) l->post (juce::ValueTree ("reset"));
 }
 
-void SandboxedPlugin::passThrough (juce::AudioBuffer<float>& buffer) noexcept
+void SandboxedPlugin::passThrough (juce::AudioBuffer<float>& buffer, bool childGone) noexcept
 {
-    // dry: the input stays; a mono -> stereo plugin gets its left channel copied right
     dryBlocks.fetch_add (1, std::memory_order_relaxed);
+
+    // the process is gone and the user chose silence (a late block always passes dry: a glitch, not a hole)
+    if (childGone && silenceWhenGone.load (std::memory_order_relaxed) != 0)
+    {
+        buffer.clear();
+        return;
+    }
+
+    // dry: the input stays; a mono -> stereo plugin gets its left channel copied right
     if (numIns == 1 && buffer.getNumChannels() > 1)
         buffer.copyFrom (1, 0, buffer, 0, 0, buffer.getNumSamples());
     for (int c = juce::jmax (numIns, 2); c < buffer.getNumChannels(); ++c)
@@ -388,7 +440,7 @@ void SandboxedPlugin::process (juce::AudioBuffer<float>& buffer, bool bypassed) 
 
     if (l == nullptr || ! alive.load (std::memory_order_relaxed) || l->lost.load (std::memory_order_relaxed))
     {
-        passThrough (buffer);
+        passThrough (buffer, true);
         return;
     }
 
@@ -522,6 +574,10 @@ float SandboxedPlugin::getChildProcessMs() const noexcept
     return l != nullptr ? l->channel->get().processMs.load() : 0.0f;
 }
 
+int SandboxedPlugin::getWorkgroupStatus() const noexcept { auto* l = active.load(); return l != nullptr ? l->channel->get().wgStatus.load() : -1; }
+juce::uint32 SandboxedPlugin::getChildProcessed() const noexcept { auto* l = active.load(); return l != nullptr ? l->channel->get().blocksProcessed.load() : 0; }
+juce::uint32 SandboxedPlugin::getChildSkipped() const noexcept   { auto* l = active.load(); return l != nullptr ? l->channel->get().blocksSkipped.load() : 0; }
+
 void SandboxedPlugin::getStateInformation (juce::MemoryBlock& dest)
 {
     if (auto* l = active.load(); l != nullptr && alive.load())
@@ -558,11 +614,13 @@ juce::AudioProcessorEditor* SandboxedPlugin::createEditor()
 
 void SandboxedPlugin::showChildEditor()
 {
+    editorWanted = true;
     if (auto* l = active.load()) l->post (juce::ValueTree ("showEditor"));
 }
 
 void SandboxedPlugin::hideChildEditor()
 {
+    editorWanted = false;
     if (auto* l = active.load()) l->post (juce::ValueTree ("hideEditor"));
 }
 
@@ -585,24 +643,64 @@ void SandboxedPlugin::timerCallback()
     if (l == nullptr || ! alive.load())
         return;
 
-    // parameter values changed in the child (its editor, its own automation)
     auto& s = l->channel->get();
+
+    // hang watchdog: a request unanswered for 2 s is a plugin stuck in its audio code (a late block that
+    // the device stopped asking for is answered: done == inFlight)
+    if (const auto pending = inFlight.load(); pending != 0 && s.done.load() != pending)
+    {
+        if (pending != hangSeq) { hangSeq = pending; hangSinceTick = ticks; }
+        else if (ticks - hangSinceTick > 60 && ! destroying.load())
+        {
+            hangSinceTick = ticks;
+            IsolationPolicy::logEvent ("HANG   " + description.name + ": no answer for 2 s, its process is killed");
+            l->killChild();
+        }
+    }
+    else
+        hangSeq = 0;
+
+    // parameter values changed in the child (its editor, its own automation)
     for (auto* p : mirrored)
         p->sync (s.values[p->index].load (std::memory_order_relaxed));
 
-    // every 5 s: keep a recent state, to restart the child where it was if it crashes
-    if (++ticks % 150 == 0)
+    // keep a recent state, to restart the child where it was if it crashes. A state request can stall a
+    // plugin for a moment, so: only after a parameter changed and settled for 1.5 s, and once a minute anyway
+    ++ticks;
+    if (const auto epoch = s.paramEpoch.load (std::memory_order_relaxed); epoch != seenEpoch)
     {
+        seenEpoch = epoch;
+        lastChangeTick = ticks;
+        stateDirty = true;
+    }
+
+    const bool settled = stateDirty && ticks - lastChangeTick >= 45;
+    const bool periodic = ticks - lastFetchTick >= 30 * 60;
+    if ((settled || periodic) && ! fetchingState.exchange (true))
+    {
+        stateDirty = false;
+        lastFetchTick = ticks;
         std::weak_ptr<bool> weak = aliveToken;
         juce::Thread::launch ([this, weak, keep = link]
         {
             const auto r = keep->call (juce::ValueTree ("getState"), 5000);
             if (! r.isValid() || r["state"].getBinaryData() == nullptr)
+            {
+                if (! r.isValid() && ! keep->lost.load())
+                {
+                    IsolationPolicy::logEvent ("HANG   " + description.name + ": no answer to a state request for 5 s, its process is killed");
+                    keep->killChild();
+                }
+                juce::MessageManager::callAsync ([this, weak] { if (weak.lock() != nullptr) fetchingState = false; });
                 return;
+            }
             // applied on the message thread, where the plugin can't be deleted meanwhile
             juce::MessageManager::callAsync ([this, weak, keep, data = *r["state"].getBinaryData()]
             {
-                if (weak.lock() == nullptr || active.load() != keep.get())
+                if (weak.lock() == nullptr)
+                    return;
+                fetchingState = false;
+                if (active.load() != keep.get())
                     return;
                 const juce::ScopedLock sl (stateLock);
                 lastState = data;
@@ -615,7 +713,37 @@ void SandboxedPlugin::childLost()
 {
     if (destroying.load() || restarting.load())
         return;
-    alive = false;   // the audio thread passes dry from now on
+
+    const auto cfg = IsolationPolicy::get();
+    silenceWhenGone = (int) cfg.action;
+    alive = false;   // the audio thread passes dry (or silence) from now on
+    lostAt = juce::Time::currentTimeMillis();
+    IsolationPolicy::noteCrash (description.name);
+
+    // restarts inside the window: past the limit the slot stays down until the user says so
+    const auto now = juce::Time::currentTimeMillis();
+    crashTimes.erase (std::remove_if (crashTimes.begin(), crashTimes.end(),
+                                      [&] (juce::int64 t) { return now - t > (juce::int64) cfg.windowMinutes * 60000; }), crashTimes.end());
+    crashTimes.push_back (now);
+
+    if (! cfg.autoRestart || (int) crashTimes.size() > cfg.maxRestarts)
+    {
+        gaveUp = true;
+        IsolationPolicy::logEvent ("DOWN   " + description.name + ": " + (cfg.autoRestart ? "too many crashes, not restarted (SETTINGS > Plugin isolation > Restart now)"
+                                                                                           : "automatic restart is off"));
+        return;
+    }
+
+    restart();
+}
+
+void SandboxedPlugin::retryNow()
+{
+    if (destroying.load() || restarting.load() || alive.load())
+        return;
+    gaveUp = false;
+    crashTimes.clear();
+    IsolationPolicy::logEvent ("RETRY  " + description.name + ": restarting by request");
     restart();
 }
 
@@ -642,7 +770,12 @@ void SandboxedPlugin::restart()
         juce::ValueTree r;
 
         if (fresh->start (error))
+        {
             r = fresh->call (loadMessage (desc, *fresh, rate, block, state), loadTimeoutMs);
+            rememberPid (*fresh, r);
+            if (! r.isValid())
+                fresh->killChild();   // did not answer: do not leave it running
+        }
 
         auto shared = std::make_shared<std::unique_ptr<Link>> (std::move (fresh));
         juce::MessageManager::callAsync ([this, weak, r, shared]
@@ -654,8 +787,16 @@ void SandboxedPlugin::restart()
 
             if (! r.isValid() || r.hasProperty ("error"))
             {
-                // could not come back: stays dry; try again in 3 s
-                juce::Timer::callAfterDelay (3000, [this, weak] { if (weak.lock() != nullptr && ! alive.load()) restart(); });
+                // could not come back: stays dry; try again in 3 s (counts against the limit)
+                const auto cfg = IsolationPolicy::get();
+                crashTimes.push_back (juce::Time::currentTimeMillis());
+                if ((int) crashTimes.size() > cfg.maxRestarts + 3)
+                {
+                    gaveUp = true;
+                    IsolationPolicy::logEvent ("DOWN   " + description.name + ": it does not start again, not restarted");
+                    return;
+                }
+                juce::Timer::callAfterDelay (3000, [this, weak] { if (weak.lock() != nullptr && ! alive.load() && ! gaveUp.load()) restart(); });
                 return;
             }
 
@@ -668,7 +809,12 @@ void SandboxedPlugin::restart()
             inFlight = 0;
             active.store (link.get(), std::memory_order_release);
             alive = true;
+            gaveUp = false;
+            if (editorWanted)
+                link->post (juce::ValueTree ("showEditor"));   // its window died with the process: open it again
             setLatencySamples (r["latency"]);
+            IsolationPolicy::logEvent ("BACK   " + description.name + ": restarted in " + juce::String (juce::Time::currentTimeMillis() - lostAt)
+                                       + " ms with its last state (restart " + juce::String (restarts.load()) + ")");
         });
     });
 }

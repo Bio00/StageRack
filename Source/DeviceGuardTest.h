@@ -82,6 +82,28 @@ private:
             startTimer (5000);
             return;
         }
+        else if (step >= 5 && step <= 8)
+        {
+            // audio held after a crash loop (hold / requestDevice / startNow) and "reopen by itself" off
+            auto xml = std::make_unique<juce::XmlElement> ("DEVICESETUP");
+            xml->setAttribute ("deviceType", "CoreAudio");
+            xml->setAttribute ("audioOutputDeviceName", speakers);
+            xml->setAttribute ("audioInputDeviceName", "");
+            guard = std::make_unique<DeviceGuard> (*engine, std::make_unique<juce::XmlElement> (*xml));
+
+            if (step == 5)      guard->hold ("held");
+            else if (step == 6) { guard->hold ("held"); heldRequest = speakers.isEmpty() ? true : guard->requestDevice (*xml); }
+            else if (step == 7) { guard->hold ("held"); guard->startNow(); }
+            else
+            {
+                guard->setAutoReopen (false);
+                guard->start();
+                engine->getDeviceManager().closeAudioDevice();   // the interface "disappears" and is there again
+            }
+
+            startTimer (step == 8 ? 5000 : 1500);
+            return;
+        }
         else
         {
             std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILED") << std::endl;
@@ -122,6 +144,19 @@ private:
                    "built-in chosen explicitly (" + speakers + "): open, outputs allowed");
         else if (step == 4)
             check (speakers.isEmpty() || (dev != nullptr && guard->getStatus().isEmpty()), "device closed by itself: reopened");
+        else if (step == 5)
+            check (dev == nullptr && guard->isHeld() && guard->canStartNow() && guard->getStatus() == "held", "hold: nothing opens, status says why");
+        else if (step == 6)
+            check (dev == nullptr && heldRequest && guard->isHeld(), "hold: a session's device is remembered, not opened");
+        else if (step == 7)
+            check (speakers.isEmpty() || (dev != nullptr && ! guard->isHeld() && guard->getStatus().isEmpty()), "startNow: leaves the hold and opens the device");
+        else if (step == 8)
+        {
+            const bool stayed = dev == nullptr && guard->canStartNow() && guard->getStatus().isNotEmpty();
+            guard->startNow();
+            check (speakers.isEmpty() || stayed, "auto reopen off: stays closed, status \"" + guard->getStatus() + "\"");
+            check (speakers.isEmpty() || engine->getDeviceManager().getCurrentAudioDevice() != nullptr, "auto reopen off: startNow reopens it");
+        }
 
         next();
     }
@@ -130,6 +165,7 @@ private:
     std::unique_ptr<DeviceGuard> guard;
     juce::String speakers;
     int step = 0, failures = 0, asked = 0;
+    bool heldRequest = false;
 };
 
 } // namespace stagerack

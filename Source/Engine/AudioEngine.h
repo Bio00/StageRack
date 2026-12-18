@@ -296,6 +296,9 @@ private:
     void armWakeAssist (juce::uint64 callbackIndex) noexcept;
 
     CoreWakeAssist wakeAssist { 4 };
+public:
+    std::atomic<float> diagWorstMs { 0.0f }, diagWorstRackMs { 0.0f };   // test diagnostics (SoakTest --dup); reset by the reader
+private:
     juce::uint64 lastHopCallback = 0;   // audio thread only
     juce::uint64 assistCoversUntil = 0; // audio thread only: last callback the armed assist is for
     std::atomic<int> wakeAssistMode { 0 };

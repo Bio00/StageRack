@@ -3,10 +3,14 @@
 #include "Theme.h"
 #include "MainComponent.h"
 #include "RackWindow.h"
+#include "IsolationPanel.h"
 #include "AudioDevicePanel.h"
 #include "../Engine/Features.h"
 #include "LogExport.h"
+#include "ProblemReport.h"
 #include "PluginWindow.h"
+#include "OpsSettings.h"
+#include "PerformanceTestWindow.h"
 
 namespace stagerack
 {
@@ -186,7 +190,7 @@ class SettingsContent final : public juce::Component,
                               private juce::Timer
 {
 public:
-    enum PageId { pageAudio, pagePerformance, pageMidi, pageAppearance, pageFeatures, pageUpdates, numPages };
+    enum PageId { pageAudio, pagePerformance, pageMidi, pageAppearance, pageFeatures, pageUpdates, pageCrash, pageShow, numPages };
     std::function<void()> onFeaturesChanged, onCustomizeTopBar;
 
     SettingsContent (AudioEngine& e, PluginManager& pm, Session& se, std::function<void (bool)> themeChanged,
@@ -195,7 +199,7 @@ public:
           onCheckUpdates (std::move (checkUpdatesFn)),
           devices (e.getDeviceManager())
     {
-        const char* names[numPages] = { "Audio device", "Performance", "MIDI", "Appearance", "Features", "Updates" };
+        const char* names[numPages] = { "Audio device", "Performance", "MIDI", "Appearance", "Features", "Updates", "Crash restart", "Show mode" };
         for (int i = 0; i < numPages; ++i)
         {
             pages[i].owner = this;
@@ -297,17 +301,12 @@ public:
         label (perf, spinLabel, "Core wake assist");
         perf.add (spin);
 
-        heading (perf, isolateTitle, "PLUGIN ISOLATION  (EXPERIMENTAL)");
-        isolate.setButtonText ("Run each plugin in its own process");
-        isolate.setToggleState (PluginManager::isolatePlugins.load(), juce::dontSendNotification);
-        isolate.onClick = [this] { isolateClicked(); };
-        perf.add (isolate);
-        note (perf, isolateNote, "If an isolated plugin crashes, only its slot passes the sound dry and the plugin comes "
-                                 "back by itself with its settings. No added latency. Applies to plugins loaded from now "
-                                 "on: reopen the session to apply it to all of them.");
-        note (perf, isolateWarning, "Costs a lot of CPU: about 5% of a core more for every plugin, and the slowest "
-                                    "callback roughly doubles (measured: 6 plugins, total CPU 46% \xe2\x86\x92 76%). "
-                                    "Leave it off unless a plugin keeps crashing.");
+        perfTestButton.setButtonText ("Performance & latency test...");   // its own window (PerformanceTestWindow)
+        perfTestButton.setTooltip ("Measures how much margin this session has on the real device (silent), and the real latency in loopback.");
+        perfTestButton.onClick = [this] { showPerformanceTestWindow (engine, plugins); };
+        perf.add (perfTestButton);
+
+        perf.add (isolationPanel);   // PLUGIN ISOLATION: its own file (IsolationPanel.h)
 
         perf.layout = [this] (int w)
         {
@@ -321,12 +320,10 @@ public:
             auto rs = r.row (28); rs.removeFromLeft (26); respread.setBounds (rs.removeFromLeft (130)); rs.removeFromLeft (10); respreadStatus.setBounds (rs);
             r.gap (8);
             auto k = r.row (28); spinLabel.setBounds (k.removeFromLeft (150)); spin.setBounds (k.removeFromLeft (300));
+            r.gap (8);
+            perfTestButton.setBounds (r.row (28).removeFromLeft (260));
             r.gap (22);
-            isolateTitle.setBounds (r.row (24));
-            isolate.setBounds (r.row (26));
-            isolateNote.setBounds (r.text (isolateNote, 26));
-            r.gap (4);
-            isolateWarning.setBounds (r.text (isolateWarning, 26));
+            isolationPanel.setBounds (r.row (IsolationPanel::preferredHeight).withWidth (juce::jmin (w, 760)));
             return r.y + 12;
         };
 
@@ -563,10 +560,16 @@ public:
         changelog.onClick = [] { MainComponent::showWhatsNew (false); };
         upd.add (changelog);
         exportLogs.setButtonText ("Export Logs...");
-        exportLogs.setTooltip ("Saves one zip with dropout logs, settings, crash reports, the session and a system summary, "
-                               "to send from any computer when something went wrong. Nothing is sent by StageRack.");
+        exportLogs.setTooltip ("Saves one zip with dropout logs, settings, crash reports, the session and a system summary. "
+                               "It is NOT anonymised (it contains your session and file paths): look at it before you send it. "
+                               "For a short report with your name and paths removed use Report a Problem. Nothing is sent by StageRack.");
         exportLogs.onClick = [this] { logexport::run (session); };
         upd.add (exportLogs);
+        reportProblem.setButtonText ("Report a Problem...");
+        reportProblem.setTooltip ("Shows a short report with your name, computer name and paths removed, then lets you copy it, "
+                                  "save it or open a GitHub issue. Nothing is sent by itself.");
+        reportProblem.onClick = [this] { problemreport::run (session); };
+        upd.add (reportProblem);
         versionLabel.setText ("StageRack " + update::currentVersion(), juce::dontSendNotification);
         versionLabel.setFont (theme::font (12.0f));
         upd.add (versionLabel);
@@ -579,9 +582,17 @@ public:
             autoUpdate.setBounds (r.row (26));
             updateNote.setBounds (r.text (updateNote, 26));
             r.gap (6);
-            auto b = r.row (28); checkUpdates.setBounds (b.removeFromLeft (120)); b.removeFromLeft (8); changelog.setBounds (b.removeFromLeft (120)); b.removeFromLeft (8); exportLogs.setBounds (b.removeFromLeft (130));
+            auto b = r.row (28); checkUpdates.setBounds (b.removeFromLeft (120)); b.removeFromLeft (8); changelog.setBounds (b.removeFromLeft (120)); b.removeFromLeft (8); exportLogs.setBounds (b.removeFromLeft (130)); b.removeFromLeft (8); reportProblem.setBounds (b.removeFromLeft (150));
             return r.y + 12;
         };
+
+        // ---- Crash restart / Show mode (OpsSettings.cpp) --------------------------------------------
+        crashPanel = std::make_unique<CrashRestartPanel> (plugins.getSettings());
+        showPanel = std::make_unique<ShowModePanel> (plugins.getSettings());
+        pages[pageCrash].add (*crashPanel);
+        pages[pageCrash].layout = [this] (int w) { crashPanel->setTopLeftPosition (0, 0); return crashPanel->layoutFor (w); };
+        pages[pageShow].add (*showPanel);
+        pages[pageShow].layout = [this] (int w) { showPanel->setTopLeftPosition (0, 0); return showPanel->layoutFor (w); };
 
         lookAndFeelChanged();
         startTimerHz (4);
@@ -591,14 +602,13 @@ public:
 
     void lookAndFeelChanged() override
     {
-        for (auto* l : { &dspTitle, &isolateTitle, &sceneTitle, &lookTitle, &updatesTitle, &featuresTitle, &layoutTitle, &racksTitle, &sessionAppTitle })
+        for (auto* l : { &dspTitle, &sceneTitle, &lookTitle, &updatesTitle, &featuresTitle, &layoutTitle, &racksTitle, &sessionAppTitle })
             l->setColour (juce::Label::textColourId, theme::accent);
-        for (auto* l : { &spreadNote, &isolateNote, &midiInfo, &lightNote, &tapFlashNote, &pluginViewNote, &overviewStripsNote, &outFollowsNote, &topBarNote, &updateNote, &respreadStatus, &versionLabel,
+        for (auto* l : { &spreadNote, &midiInfo, &lightNote, &tapFlashNote, &pluginViewNote, &overviewStripsNote, &outFollowsNote, &topBarNote, &updateNote, &respreadStatus, &versionLabel,
                          &featuresNote, &topBarNote, &liveNote })
             l->setColour (juce::Label::textColourId, theme::textDim);
         for (auto* l : featureNotes)
             l->setColour (juce::Label::textColourId, theme::textDim);
-        isolateWarning.setColour (juce::Label::textColourId, theme::amber);
         repaint();
     }
 
@@ -784,41 +794,6 @@ private:
         p.add (l);
     }
 
-    void isolateClicked()
-    {
-        auto apply = [this] (bool on)
-        {
-            isolate.setToggleState (on, juce::dontSendNotification);
-            PluginManager::isolatePlugins = on;
-            plugins.getSettings().setValue ("isolatePlugins", on);
-        };
-
-        if (! isolate.getToggleState())
-        {
-            apply (false);
-            return;
-        }
-
-        isolate.setToggleState (false, juce::dontSendNotification);   // only once confirmed
-        juce::Component::SafePointer<SettingsContent> safe (this);
-        juce::AlertWindow::showAsync (juce::MessageBoxOptions()
-                                          .withIconType (juce::MessageBoxIconType::WarningIcon)
-                                          .withTitle ("Isolate plugins? (experimental)")
-                                          .withMessage ("Every plugin loaded from now on runs in its own process.\n\n"
-                                                        "It costs a lot of CPU: about 5% of a core more per plugin, and the slowest "
-                                                        "callback roughly doubles. At small buffers it can cause dropouts that "
-                                                        "you would not have otherwise.\n\n"
-                                                        "Use it only if a plugin keeps crashing.")
-                                          .withButton ("Isolate plugins", 1)
-                                          .withButton ("Cancel", 0)
-                                          .withAssociatedComponent (this),
-                                      [safe, apply] (int result)
-                                      {
-                                          if (safe != nullptr && result == 1)
-                                              apply (true);
-                                      });
-    }
-
     void timerCallback() override
     {
         respreadStatus.setText (session.getRespreadStatus(), juce::dontSendNotification);
@@ -839,7 +814,7 @@ private:
     int current = 0;
 
     AudioDevicePanel devices;
-    juce::Label dspTitle, threadsLabel, spreadNote, respreadStatus, spinLabel, isolateTitle, isolateNote, isolateWarning;
+    juce::Label dspTitle, threadsLabel, spreadNote, respreadStatus, spinLabel;
     juce::Label sceneTitle, nextLabel, prevLabel, midiInfo;
     juce::Label lookTitle, lightNote, tapFlashLabel, tapFlashNote, layoutTitle, racksTitle, pluginViewLabel, pluginViewNote, outFollowsNote, overviewStripsLabel, overviewStripsNote;
     juce::OwnedArray<juce::ToggleButton> commandToggles;
@@ -851,10 +826,14 @@ private:
     juce::OwnedArray<juce::ToggleButton> featureToggles;
     juce::OwnedArray<juce::Label> featureNotes;
     juce::TextButton customizeTopBar;
-    juce::ToggleButton spread, forceMulticore, lightTheme, autoUpdate, isolate;
-    juce::TextButton respread, checkUpdates, changelog, exportLogs;
+    juce::ToggleButton spread, forceMulticore, lightTheme, autoUpdate;
+    IsolationPanel isolationPanel;
+    juce::TextButton respread, checkUpdates, changelog, exportLogs, reportProblem;
     juce::ComboBox threads, spin, tapFlash;
     juce::Slider nextCC, prevCC;
+    std::unique_ptr<CrashRestartPanel> crashPanel;
+    std::unique_ptr<ShowModePanel> showPanel;
+    juce::TextButton perfTestButton;
 };
 
 SettingsWindow::SettingsWindow (AudioEngine& e, PluginManager& pm, Session& se, std::function<void (bool)> onThemeChanged,

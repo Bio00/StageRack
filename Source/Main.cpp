@@ -7,6 +7,7 @@
 #include "TempoProbe.h"
 #include "WatchTest.h"
 #include "SoakTest.h"
+#include "AudioQualityTest.h"
 #include "SandboxTest.h"
 #include "Plugins/Sandbox/SandboxHost.h"
 #include "SessionCheck.h"
@@ -33,6 +34,9 @@
 #include "Update/Changelog.h"
 #include "UI/ChangelogWindow.h"
 #include "Engine/CoreAudioProbe.h"
+#include "Engine/Guardian.h"
+#include "Engine/ShowMode.h"
+#include "GuardianTest.h"
 
 namespace stagerack
 {
@@ -70,6 +74,45 @@ public:
     void initialise (const juce::String&) override
     {
         const auto args = getCommandLineParameterArray();
+        guardian::init (args);   // started by the crash guardian? (--srk-restarted=on|stopped)
+
+        if (args.contains (guardian::fakeAppArgument))
+        {
+            // Guardian test helper: a fake "app" that arms a guardian and waits to be killed
+            juce::Process::setDockIconVisible (false);
+            runFakeApp (args);
+            return;
+        }
+
+        if (args.contains ("--show-probe"))
+        {
+            // --show-probe: starts Show mode (never Wi-Fi), prints what is active and the macOS power
+            // assertions of this process, ends it. Needs no audio device.
+            juce::Process::setDockIconVisible (false);
+            auto& c = showmode::Controller::get();
+            showmode::Options o;
+            c.activate (o, false, juce::File::getSpecialLocation (juce::File::tempDirectory));
+            juce::Thread::sleep (3000);
+            for (auto& l : c.summary()) std::printf ("  + %s\n", l.toRawUTF8());
+            for (auto& l : c.warnings()) std::printf ("  ! %s\n", l.toRawUTF8());
+            juce::ChildProcess p;
+            p.start (juce::StringArray { "/usr/bin/pmset", "-g", "assertions" });
+            for (auto& l : juce::StringArray::fromLines (p.readAllProcessOutput()))
+                if (l.contains ("StageRack Show mode")) std::printf ("  pmset: %s\n", l.trim().toRawUTF8());
+            c.deactivate();
+            std::printf ("active after deactivate: %d\n", (int) c.isActive());
+            std::fflush (nullptr);
+            std::_Exit (0);
+        }
+
+        if (args.contains ("--guardian-test"))
+        {
+            // --guardian-test: kill -SEGV a fake app, check the guardian reopens it (see GuardianTest.h)
+            juce::Process::setDockIconVisible (false);
+            const int rc = GuardianTest().run();
+            std::fflush (nullptr);
+            std::_Exit (rc);
+        }
 
         if (sandbox::isSandboxCommandLine (getCommandLineParameters()))
         {
@@ -206,7 +249,7 @@ public:
             engine.getDeviceManager().initialise (2, 2, nullptr, true);
             auto* w = new SettingsWindow (engine, *pm, session, [] (bool) {}, [] {});   // leaked: _Exit below
             auto* content = w->getContentComponent();
-            for (int page = 0; page < 6; ++page)   // settings-0.png ... settings-5.png
+            for (int page = 0; page < 8; ++page)   // settings-0.png ... settings-7.png
             {
                 w->showPage (page);
                 juce::Image img (juce::Image::ARGB, content->getWidth(), content->getHeight(), true);
@@ -505,7 +548,7 @@ public:
                 }
 
                 for (int f = 0; f < features::numFeatures; ++f)
-                    features::enabled[f] = true;
+                    features::enabled[f] = features::defaultOn ((features::Feature) f);
 
                 if (midiDemo)
                 {
@@ -714,6 +757,17 @@ public:
                 engine.budget.event (1.0 + k, 0.36f, 0.35f, 0.333f, false, -1);
             engine.budget.update (4.0, 16, 48000.0, sizes, 0.15);
             engine.forceParallel = args.contains ("--multicore");   // the DSP block in its multicore state
+            if (args.contains ("--fake-drops"))
+            {
+                // one of each kind, to see the colours: late, skipped (host time gap), silent
+                auto& d = engine.dropouts;
+                d.reset();
+                d.note (1, 1000000000ull, 16, 48000.0, 0.0001, -1, 0.0f);
+                d.note (2, 1000000000ull + 333333ull, 16, 48000.0, 0.0005, 1, 0.0005f);          // late
+                d.note (3, 1000000000ull + 333333ull * 4, 16, 48000.0, 0.0001, 1, 0.0001f);      // two periods missing
+                d.note (4, 1000000000ull + 333333ull * 5, 16, 48000.0, 0.0001, -1, 0.0f, true);   // silent
+                engine.budget.reset();   // the buffer advice would hide the counters
+            }
 
             for (bool light : { false, true })
             {
@@ -727,6 +781,12 @@ public:
                     const auto img = bar.createComponentSnapshot (bar.getLocalBounds(), true, 1.0f);
                     juce::FileOutputStream out (dir.getChildFile ((light ? "topbar-light" : "topbar-dark")
                                                                   + (width == 1420 ? juce::String() : "-" + juce::String (width)) + ".png"));
+                    out.setPosition (0); out.truncate();
+                    juce::PNGImageFormat().writeImageToStream (img, out);
+                }
+                {
+                    const auto img = renderDropoutLegend (engine);
+                    juce::FileOutputStream out (dir.getChildFile (light ? "legend-light.png" : "legend-dark.png"));
                     out.setPosition (0); out.truncate();
                     juce::PNGImageFormat().writeImageToStream (img, out);
                 }
@@ -763,6 +823,12 @@ public:
             test = std::make_unique<SandboxTest> (args);
             if (test->start() != 0) std::_Exit (1);
             return;
+        }
+
+        if (args.contains ("--audio-quality-test") || args.contains ("--aq-worker"))
+        {
+            juce::Process::setDockIconVisible (false);
+            std::_Exit (aq::run (args));   // numerical audio-quality battery, no device (see AudioQualityTest.h)
         }
 
         if (args.contains ("--soak"))
@@ -855,10 +921,14 @@ public:
         }
 
         mainWindow = std::make_unique<MainWindow>();
+        mainWindow->getMain().startOps();   // crash guardian, Show mode at launch
     }
 
     void shutdown() override
     {
+        guardian::Link::get().markCleanQuit();   // first thing: a crash or hang from here on is not "the app crashed"
+        showmode::Controller::get().deactivate();   // sleep assertions released, Wi-Fi back on
+
         if (mainWindow != nullptr)
         {
             // Off the screen first: from here on nothing may repaint (the top bar reads the
@@ -934,7 +1004,11 @@ int main (int argc, char* argv[])
         if (a.rfind ("--srk-sandbox:", 0) == 0)
             stagerack::markAsAccessoryProcess();   // plugin sandbox child: no Dock icon, may open the plugin's window
 
-        if (a == stagerack::PluginManager::scanArgument || a == stagerack::PluginManager::latencyArgument || a == "--midi-fake-midimix")
+        if (stagerack::guardian::isChildArgument (argv[i]))
+            std::_Exit ((stagerack::guardian::runChild (argc, argv), 0));   // crash guardian: POSIX only, no AppKit, no Dock icon
+
+        if (a == stagerack::PluginManager::scanArgument || a == stagerack::PluginManager::latencyArgument || a == "--midi-fake-midimix"
+            || a == stagerack::guardian::fakeAppArgument || a == "--guardian-test")
             stagerack::markAsBackgroundProcess();
     }
 

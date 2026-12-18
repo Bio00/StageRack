@@ -1,5 +1,7 @@
 #pragma once
 // --soak <file.stagerack> [device] [--seconds 120] [--block 32] [--input file.wav] [--quiet-ui] [--rt-guard] [--isolate]
+//   --dup N [--dup-every ms]: instead of the show actions, duplicate the first rack N times (then delete the copies) while the audio
+//   runs, and print what each edit cost (late / skipped / silent callbacks, worst callback, hop thread late hops)
 // Long run of a REAL session on a real CoreAudio device, with what happens in a show going on at
 // the same time on the message thread: scene recalls, plugin parameters, mutes, graph rebuilds,
 // racks added and removed, undo snapshots (unless --quiet-ui). Every rack hears its own input
@@ -31,6 +33,9 @@ public:
         if (const auto i = args.indexOf ("--seconds"); i >= 0) seconds = args[i + 1].getIntValue();
         if (const auto i = args.indexOf ("--block"); i >= 0) bs = args[i + 1].getIntValue();
         actions = ! args.contains ("--quiet-ui");
+        if (const auto i = args.indexOf ("--dup"); i >= 0) { dupLeft = args[i + 1].getIntValue(); dupTotal = dupLeft; actions = false; }
+        if (const auto i = args.indexOf ("--wake-probes"); i >= 0) Rack::wakeNeedProbes = juce::jmax (1, args[i + 1].getIntValue());   // 1000000 = the cold-core emulation
+        if (const auto i = args.indexOf ("--dup-every"); i >= 0) dupEveryMs = args[i + 1].getDoubleValue();
 
         if (args.contains ("--rt-guard"))
         {
@@ -52,7 +57,13 @@ public:
             rt::resetGuard();
         }
 
-        PluginManager::isolatePlugins = args.contains ("--isolate");
+        if (args.contains ("--isolate"))
+        {
+            features::enabled[features::isolation] = true;
+            auto c = sandbox::IsolationPolicy::get();
+            c.mode = sandbox::IsolationPolicy::Mode::all;
+            sandbox::IsolationPolicy::set (c);
+        }
         if (const auto i = args.indexOf ("--sandbox-spin"); i >= 0) sandbox::SandboxedPlugin::defaultSpinMicros = args[i + 1].getDoubleValue();   // EXPERIMENTAL: every plugin in its own process
 
         auto xml = juce::XmlDocument::parse (file);
@@ -81,7 +92,7 @@ public:
 
         std::cout << "soak: " << file.getFileName() << ", " << seconds << " s at " << bs << " smp, show actions "
                   << (actions ? "ON" : "off") << ", rt guard " << (rt::guardInstalled() ? "ON" : "off")
-                  << ", plugins " << (PluginManager::isolatePlugins.load() ? "ISOLATED" : "in process") << std::endl;
+                  << ", plugins " << (args.contains ("--isolate") ? "ISOLATED" : "in process") << std::endl;
         startTimer (100);
         return 0;
     }
@@ -173,6 +184,15 @@ private:
         return &engine.getRack (rnd.nextInt (engine.getNumRacks()));
     }
 
+    juce::String lastAction;
+    double lastActionMs = 0.0;
+    void noteAction (const juce::String& what)
+    {
+        done.addIfNotAlreadyThere (what);
+        lastAction = what;
+        lastActionMs = juce::Time::getMillisecondCounterHiRes();
+    }
+
     juce::String lastBypass;
     bool bypassActions = ! juce::JUCEApplication::getCommandLineParameterArray().contains ("--no-bypass");
 
@@ -182,7 +202,7 @@ private:
         switch (step++ % 8)
         {
             case 0:
-                if (session.getNumScenes() > 1 && step % 40 == 1) { session.stepScene (1); done.addIfNotAlreadyThere ("scene recall"); }
+                if (session.getNumScenes() > 1 && step % 40 == 1) { session.stepScene (1); noteAction ("scene recall"); }
                 break;
             case 1:
             {
@@ -197,31 +217,31 @@ private:
                 {
                     auto* prm = params[(size_t) rnd.nextInt ((int) params.size())];
                     prm->setValueNotifyingHost (juce::jlimit (0.0f, 1.0f, prm->getValue() + (rnd.nextFloat() - 0.5f) * 0.02f));
-                    done.addIfNotAlreadyThere ("plugin parameter");
+                    noteAction ("plugin parameter");
                 }
                 break;
             }
             case 2:
-                if (auto* r = randomRack()) { r->gainDb = juce::jlimit (-20.0f, 6.0f, r->gainDb.load() + (rnd.nextFloat() - 0.5f)); done.addIfNotAlreadyThere ("fader"); }
+                if (auto* r = randomRack()) { r->gainDb = juce::jlimit (-20.0f, 6.0f, r->gainDb.load() + (rnd.nextFloat() - 0.5f)); noteAction ("fader"); }
                 break;
             case 3:
                 engine.rebuildRouting();
-                done.addIfNotAlreadyThere ("graph rebuild");
+                noteAction ("graph rebuild");
                 break;
             case 4:
                 if (step % 48 == 5)
                 {
-                    if (added.size() < 2) { added.push_back (&session.addRack()); done.addIfNotAlreadyThere ("add rack"); }
-                    else { session.removeRack (*added.front()); added.erase (added.begin()); done.addIfNotAlreadyThere ("remove rack"); }
+                    if (added.size() < 2) { added.push_back (&session.addRack()); noteAction ("add rack"); }
+                    else { session.removeRack (*added.front()); added.erase (added.begin()); noteAction ("remove rack"); }
                 }
                 break;
             case 5:
                 session.markDirty();   // undo snapshot, as every edit makes
-                done.addIfNotAlreadyThere ("undo snapshot");
+                noteAction ("undo snapshot");
                 break;
             case 6:
                 if (step % 24 == 7)
-                    if (auto* r = randomRack()) { r->muted = ! r->muted.load(); done.addIfNotAlreadyThere ("mute"); }
+                    if (auto* r = randomRack()) { r->muted = ! r->muted.load(); noteAction ("mute"); }
                 break;
             case 7:
                 if (step % 16 == 8 && bypassActions)   // plugin on / off (true bypass): every 1.6 s
@@ -239,13 +259,13 @@ private:
                         lastBypass = juce::String (b.load() ? "off" : "on") + " at " + juce::String (juce::Time::getMillisecondCounterHiRes() - startMs, 0) + " ms";
                         if (juce::JUCEApplication::getCommandLineParameterArray().contains ("--log-bypass"))
                             std::cout << "BYP " << chosen.plugin->getName() << " (" << chosen.plugin->getPluginDescription().pluginFormatName << ", hop " << chosen.hopCalls.load() << " phase " << chosen.hopPhase.load() << ", owed " << chosen.owed << ", latency " << chosen.plugin->getLatencySamples() << ") " << lastBypass << " late " << engine.dropouts.getLate() << " worst " << proxy.worst.load() << std::endl;
-                        done.addIfNotAlreadyThere ("plugin bypass");
+                        noteAction ("plugin bypass");
                     }
                 }
                 else if (step % 48 == 0)
                 {
                     session.toTree();     // what a save does: flushes the stopped plugins
-                    done.addIfNotAlreadyThere ("session state");
+                    noteAction ("session state");
                 }
                 engine.updateLatencyCompensation();
                 session.watchHops();
@@ -322,6 +342,30 @@ private:
         if (actions)
             showAction();
 
+        if (actions || dupTotal > 0)
+            engine.dropouts.drain ([&] (const DropoutMonitor::Event& e)   // which show action was last to touch the engine?
+            {
+                if (e.silent || e.skipped > 0 || e.ms > e.budgetMs)
+                    std::cout << "    event: " << (e.ms > e.budgetMs ? "LATE " + juce::String (e.ms, 3) + " ms" : juce::String ("SKIPPED ")) << (e.skipped ? " skipped " + juce::String (e.skipped) : juce::String())
+                              << "  heaviest rack " << juce::String (e.heaviestMs, 3) << " ms  last action '" << lastAction << "' "
+                              << juce::roundToInt (juce::Time::getMillisecondCounterHiRes() - lastActionMs) << " ms ago" << std::endl;
+            });
+
+        if (dupTotal > 0)
+        {
+            engine.updateLatencyCompensation();   // what the app's timer does all the time
+            session.watchHops();
+            dupAction (now);
+            if (removing && engine.getNumRacks() <= 1 && dupAt == 0.0)
+            {
+                std::cout << "DUP TEST: " << (worstEdit == 0 ? "CLEAN" : "WITH DROPOUTS") << " (" << worstEdit << " callbacks lost in " << dupDone
+                          << " edits)" << std::endl;
+                std::cout.flush();
+                std::_Exit (worstEdit == 0 ? 0 : 1);
+            }
+            return;
+        }
+
         if (now - lastReportMs >= 10000.0)
         {
             lastReportMs = now;
@@ -333,6 +377,61 @@ private:
             report (true);
             std::cout.flush();
             std::_Exit (0);
+        }
+    }
+
+    // --dup: edits one at a time, each judged on its own
+    int dupLeft = 0, dupTotal = 0, dupDone = 0;
+    double dupEveryMs = 2000.0, dupAt = 0.0;
+    bool removing = false;
+    struct Snap { juce::uint32 late = 0, skipped = 0, silent = 0; } snap;
+    juce::String dupWhat;
+    juce::uint32 snapLockWaits = 0;
+    int worstEdit = 0;
+
+    void dupAction (double now)
+    {
+        auto& d = engine.dropouts;
+
+        if (dupAt != 0.0 && now - dupAt > dupEveryMs)
+        {
+            // judge the previous edit: everything it caused, including the plugins finishing their load
+            const auto late = d.getLate() - snap.late, skipped = d.getSkipped() - snap.skipped, silent = d.getSilent() - snap.silent;
+            std::cout << "  edit " << dupDone << " " << dupWhat << ": late " << late << " skipped " << skipped << " silent " << silent
+                      << " pending " << session.getPendingLoads() << "  worst " << juce::String (engine.diagWorstMs.exchange (0.0f), 3) << " ms (heaviest rack " << juce::String (engine.diagWorstRackMs.exchange (0.0f), 3)
+                      << ")  lock waits " << (int) (rt::lockWaits.load() - snapLockWaits)
+                      << "  racks " << engine.getNumRacks() << std::endl;
+            worstEdit += (int) (late + skipped + silent);
+            proxy.windowWorst = 0.0f;
+            dupAt = 0.0;
+        }
+
+        // a fast burst (dup-every < 1 s) does not wait for the plugins of the previous copy to load: a hand on Cmd+D does not either
+        if (dupAt != 0.0 || (dupEveryMs >= 1000.0 && (session.getPendingLoads() > 0 || session.isRespreading())))
+            return;
+
+        if (dupLeft <= 0 && ! removing)
+        {
+            if (engine.getNumRacks() <= 1) return;
+            removing = true;
+        }
+
+        snapLockWaits = rt::lockWaits.load();
+        snap = { d.getLate(), d.getSkipped(), d.getSilent() };
+        proxy.windowWorst = 0.0f;
+        dupAt = now;
+        ++dupDone;
+
+        if (! removing)
+        {
+            session.duplicateRacks ({ engine.getRack (0).getId() });
+            --dupLeft;
+            dupWhat = "duplicate rack";
+        }
+        else
+        {
+            session.removeRack (engine.getRack (engine.getNumRacks() - 1));
+            dupWhat = "remove rack";
         }
     }
 

@@ -2,6 +2,7 @@
 
 #include <JuceHeader.h>
 #include <atomic>
+#include "IsolationPolicy.h"
 
 namespace stagerack::sandbox
 {
@@ -34,7 +35,14 @@ public:
     juce::uint32 getDryBlocks() const noexcept       { return dryBlocks.load(); }
     juce::uint32 getLateBlocks() const noexcept      { return lateBlocks.load(); }
     bool isChildAlive() const noexcept               { return alive.load(); }
+    enum class Status { running, restarting, down };   // down = gave up (restart limit / auto restart off)
+    Status getStatus() const noexcept                { return gaveUp.load() ? Status::down : alive.load() ? Status::running : Status::restarting; }
+    /** Message thread: try again now, after the restart limit stopped it. */
+    void retryNow();
     float getChildProcessMs() const noexcept;
+    juce::uint32 getChildProcessed() const noexcept;
+    int getWorkgroupStatus() const noexcept;   // -1 none, 0 the child's audio thread is in the device workgroup, else errno
+    juce::uint32 getChildSkipped() const noexcept;
     double getRoundTripMs() const noexcept           { return lastRoundTripMs.load(); }
     void crashChildForTests();
     void setWaitFractionForTests (double f) noexcept { waitFraction = f; }   // live: 0.8 of the block
@@ -79,7 +87,7 @@ private:
     void timerCallback() override;
     void childLost();
     void restart();
-    void passThrough (juce::AudioBuffer<float>&) noexcept;
+    void passThrough (juce::AudioBuffer<float>&, bool childGone = false) noexcept;
     void process (juce::AudioBuffer<float>&, bool bypassed) noexcept;
 
     juce::PluginDescription description;
@@ -89,7 +97,10 @@ private:
     std::shared_ptr<Link> link;                       // current child (shared: background state requests keep it alive)
     std::vector<std::shared_ptr<Link>> deadLinks;     // crashed ones: their shared memory may still be read by a late audio block
     std::atomic<Link*> active { nullptr };
-    std::atomic<bool> alive { false }, restarting { false }, destroying { false };
+    std::atomic<bool> alive { false }, restarting { false }, destroying { false }, gaveUp { false };
+    std::atomic<int> silenceWhenGone { 0 };            // IsolationPolicy::CrashAction, copied at crash time (audio thread reads it)
+    std::vector<juce::int64> crashTimes;               // message thread: restarts inside the window
+    juce::int64 lostAt = 0;
     std::atomic<int> restarts { 0 };
     std::atomic<juce::uint32> dryBlocks { 0 }, lateBlocks { 0 };
     std::atomic<double> lastRoundTripMs { 0.0 };
@@ -100,7 +111,13 @@ private:
     juce::MemoryBlock lastState;
     juce::CriticalSection stateLock;
     double preparedRate = 0.0;
-    int preparedBlock = 0, ticks = 0;
+    int preparedBlock = 0, ticks = 0, lastChangeTick = 0, lastFetchTick = 0;
+    std::uint32_t seenEpoch = 0;
+    bool stateDirty = false;
+    std::uint32_t hangSeq = 0;
+    int hangSinceTick = 0;
+    std::atomic<bool> fetchingState { false };
+    bool editorWanted = false;
     std::shared_ptr<bool> aliveToken = std::make_shared<bool> (true);
 
     class Param;

@@ -107,6 +107,10 @@ private:
     double secondsSinceLastDrop() const;
     int activeCores() const;   // 1 = single core (all racks on the audio thread), else cores in use
     juce::String dropoutTooltip() const;
+    void showDropoutLegend();
 };
+
+/** The dropout legend as an image (render tests). */
+juce::Image renderDropoutLegend (AudioEngine&);
 
 } // namespace stagerack

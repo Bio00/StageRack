@@ -35,6 +35,9 @@ struct Shared
     std::atomic<std::int32_t> numSamples { 0 }, bypassed { 0 }, numInputs { 0 }, numOutputs { 0 };
     std::atomic<std::int32_t> latency { 0 };
     std::atomic<std::int32_t> quit { 0 };
+    std::atomic<std::uint32_t> paramEpoch { 0 };               // child: bumped when a parameter value changed (editor, automation)
+    std::atomic<std::int32_t> wgStatus { -1 };                // child audio thread: -1 not asked/none, 0 joined the device workgroup, else errno
+    std::atomic<std::uint32_t> blocksProcessed { 0 }, blocksSkipped { 0 };   // child: really run / copied only (suspended or released)
     std::atomic<float> processMs { 0.0f };                  // child: last processBlock time
     std::atomic<std::uint32_t> hostSleeping { 0 };          // host waits on `done` with os_sync (child must wake it)
 

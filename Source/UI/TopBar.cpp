@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "../Plugins/PluginManager.h"
 #include "../Engine/SystemHealth.h"
 #include "TopBar.h"
@@ -8,6 +9,88 @@
 
 namespace stagerack
 {
+
+//==============================================================================
+// The four kinds of counted events, one colour each (top bar, legend, tooltip)
+namespace dropcol
+{
+    inline juce::Colour late()    { return theme::red; }                          // our processing was too slow: audible
+    inline juce::Colour skipped() { return juce::Colour (0xffff8a3d); }           // CoreAudio / system called us late: audible
+    inline juce::Colour silent()  { return juce::Colour (0xffb48cff); }           // blocks lost while racks were edited
+}
+
+/** Legend with the live numbers: opened by a click on the DSP / dropout block. */
+class DropoutLegend : public juce::Component
+{
+public:
+    DropoutLegend (AudioEngine& e, std::function<void()> reset, std::function<void()> showLog)
+        : engine (e), resetFn (std::move (reset)), logFn (std::move (showLog))
+    {
+        resetButton.setButtonText ("Reset counters");
+        logButton.setButtonText ("Show log");
+        resetButton.onClick = [this] { if (resetFn) resetFn(); repaint(); };
+        logButton.onClick = [this] { if (logFn) logFn(); };
+        addAndMakeVisible (resetButton);
+        addAndMakeVisible (logButton);
+        setSize (400, 8 + 4 * rowH + 22 + 8 + 30 + 8);
+        startTimerHz (4);
+    }
+
+    ~DropoutLegend() override { timer.stopTimer(); }
+
+    void paint (juce::Graphics& g) override
+    {
+        g.fillAll (theme::panel);
+        const auto& d = engine.dropouts;
+        struct Row { juce::Colour c; juce::String name; juce::uint32 n; const char* what; bool audible; };
+        const Row rows[] = {
+            { dropcol::late(),    "LATE",    d.getLate(),
+              "Our processing took longer than the buffer. The plugins are too heavy for this buffer: a real glitch.", true },
+            { dropcol::skipped(), "SKIPPED", d.getSkipped(),
+              "CoreAudio woke us up late (driver, device or system stall): periods that never reached the plugins. A real glitch, not caused by the plugins.", true },
+            { dropcol::silent(),  "SILENT",  d.getSilent(),
+              "A block of silence because racks were being added, removed or moved at that moment.", true }};
+
+        int y = 8;
+        for (auto& r : rows)
+        {
+            auto row = juce::Rectangle<int> (10, y, getWidth() - 20, rowH - 4);
+            g.setColour (r.c);
+            g.fillRoundedRectangle (row.removeFromLeft (10).toFloat().withTrimmedTop (3).withTrimmedBottom (3), 3.0f);
+            row.removeFromLeft (8);
+            g.setColour (r.n > 0 ? r.c : theme::text);
+            g.setFont (theme::font (12.0f, true));
+            g.drawText (juce::String (r.n) + "  " + r.name + (r.audible ? "" : "   (not audible)"), row.removeFromTop (16), juce::Justification::centredLeft);
+            g.setColour (theme::textDim);
+            g.setFont (theme::font (10.5f));
+            g.drawFittedText (r.what, row, juce::Justification::topLeft, 3, 0.9f);
+            y += rowH;
+        }
+    }
+
+    void resized() override
+    {
+        auto r = getLocalBounds().reduced (10, 8).removeFromBottom (30);
+        resetButton.setBounds (r.removeFromLeft (120));
+        r.removeFromLeft (8);
+        logButton.setBounds (r.removeFromLeft (100));
+    }
+
+private:
+    struct RepaintTimer : juce::Timer { std::function<void()> fn; void timerCallback() override { if (fn) fn(); } } timer;
+    void startTimerHz (int hz) { timer.fn = [this] { repaint(); }; timer.startTimer (1000 / hz); }
+
+    static constexpr int rowH = 56;
+    AudioEngine& engine;
+    std::function<void()> resetFn, logFn;
+    juce::TextButton resetButton, logButton;
+};
+
+juce::Image renderDropoutLegend (AudioEngine& e)
+{
+    DropoutLegend legend (e, {}, {});
+    return legend.createComponentSnapshot (legend.getLocalBounds(), true, 2.0f);
+}
 
 TopBar::TopBar (Session& s) : session (s)
 {
@@ -180,10 +263,10 @@ juce::String TopBar::dropoutTooltip() const
         t << "SINGLE CORE: all racks run on the audio thread. The load is light: waking the other cores would cost more\n"
              "than it saves. It goes multicore by itself when the work passes about 30% of the buffer.\n\n";
 
-    t << "Dropouts since start (click to reset or see the log):\n"
-      << "  late (processing longer than the buffer): " << (int) d.getLate() << "\n"
-      << "  skipped (CoreAudio called us late / system stall): " << (int) d.getSkipped() << "\n"
-      << "  silent (blocks lost while racks were changed): " << (int) d.getSilent() << "\n"
+    t << "Since start (click the status line for the legend, right click to reset or see the log):\n"
+      << "  LATE (red) " << (int) d.getLate() << ": our processing took longer than the buffer\n"
+      << "  SKIPPED (orange) " << (int) d.getSkipped() << ": CoreAudio called us late / system stall\n"
+      << "  SILENT (violet) " << (int) d.getSilent() << ": blocks lost while racks were changed\n"
       << "Each one is written with its time and the heaviest rack to dropouts.log.";
     if (systemProblems.isNotEmpty())
         t << "\n\nThe Mac now: " << systemProblems
@@ -226,7 +309,23 @@ void TopBar::mouseDown (const juce::MouseEvent& e)
     }
 
     if (cpuArea.contains (pos))
-        showContextMenu (pos);
+    {
+        if (pos.y > cpuArea.getBottom() - 20)
+            showDropoutLegend();   // the status line: a click explains the colours
+        else
+            showContextMenu (pos);
+    }
+}
+
+void TopBar::showDropoutLegend()
+{
+    juce::Component::SafePointer<TopBar> safe (this);
+    const auto log = PluginManager::getDataDirectory().getChildFile ("dropouts.log");
+    auto legend = std::make_unique<DropoutLegend> (session.getEngine(),
+                                                   [safe] { if (safe != nullptr) { safe->session.getEngine().dropouts.clearCounters(); safe->repaint (safe->cpuArea); } },
+                                                   [log] { log.revealToUser(); });
+    auto* top = getTopLevelComponent();
+    juce::CallOutBox::launchAsynchronously (std::move (legend), top->getLocalArea (this, cpuArea), top);
 }
 
 void TopBar::showContextMenu (juce::Point<int> pos)
@@ -366,6 +465,7 @@ void TopBar::updateMeters()
         for (auto l : threadLoads)
             key << juce::roundToInt (l * (float) barH) << ',';
         key << juce::roundToInt (totalLoad * 100.0f) << '|' << (int) session.getEngine().dropouts.getTotal()
+            << '/' << (int) session.getEngine().dropouts.getLate() << '/' << (int) session.getEngine().dropouts.getSkipped()
             << '|' << juce::roundToInt (juce::jmin (61.0, secondsSinceLastDrop())) << '|' << systemProblems
             << '|' << (session.getEngine().hasWorkgroup() ? 1 : 0)
             << '|' << (session.getEngine().budget.isActive() ? session.getEngine().budget.getRecommended() : -1)
@@ -492,42 +592,89 @@ void TopBar::paint (juce::Graphics& g)
             g.drawText (label, pill, juce::Justification::centred, false);
         }
 
-        // dropouts since start / reset, then anything the Mac is doing wrong (low power, heat, memory)
-        const auto drops = session.getEngine().dropouts.getTotal();
-        g.setFont (theme::font (10.0f, drops > 0));
-        juce::String text;
+        // dropouts since start / reset (one colour per kind, see DropoutLegend), then anything the Mac is doing wrong
+        const auto& dr = session.getEngine().dropouts;
+        const auto drops = dr.getTotal();
+        struct Seg { juce::String text; juce::Colour colour; bool bold = false; bool optional = false; };
+        std::vector<Seg> segs;
+        bool shortLabels = false;
 
         if (const auto& b = session.getEngine().budget; b.isActive())
         {
-            // the chains do not fit: say what to do, the count is in the tooltip
-            g.setFont (theme::font (10.0f, true));
-            g.setColour (theme::red);
-            if (b.getRecommended() > 0)
-                text << "BUFFER: USE " << b.getRecommended();   // short: the block is narrow
-            else
-                text << "OVER BUDGET";
+            // the chains do not fit: say what to do, the count is in the legend
+            segs.push_back ({ b.getRecommended() > 0 ? "BUFFER: USE " + juce::String (b.getRecommended()) : juce::String ("OVER BUDGET"),
+                              theme::red, true });
         }
         else if (drops > 0)
         {
-            g.setColour (theme::red);
-            text << (int) drops << (drops == 1 ? " DROPOUT" : " DROPOUTS");
-            if (const auto ago = secondsSinceLastDrop(); ago < 60.0)
-                text << " \xc2\xb7 " << juce::roundToInt (ago) << " s ago";
+            // full names if they fit, else one or two letters (the colours and the click legend say the rest)
+            auto fill = [&] (bool shortNames)
+            {
+                segs.clear();
+                const auto add = [&] (juce::uint32 n, const char* name, const char* shortName, juce::Colour c)
+                {
+                    if (n > 0)
+                        segs.push_back ({ juce::String ((int) n) + (shortNames ? "" : " ") + (shortNames ? shortName : name), c, true });
+                };
+                add (dr.getLate(), "LATE", "L", dropcol::late());
+                add (dr.getSkipped(), "SKIP", "S", dropcol::skipped());
+                add (dr.getSilent(), "SILENT", "Si", dropcol::silent());
+
+                if (drops > 0)
+                    if (const auto ago = secondsSinceLastDrop(); ago < 60.0)
+                        segs.push_back ({ juce::String (juce::roundToInt (ago)) + " s ago", theme::textDim, false, true });
+            };
+
+            fill (false);
+            int w = 0;
+            for (auto& sg : segs)
+                w += juce::GlyphArrangement::getStringWidthInt (theme::font (8.5f, sg.bold), sg.text) + 7;
+            shortLabels = w - 7 > status.getWidth();
+            if (shortLabels)
+                fill (true);
         }
         else
         {
-            g.setColour (theme::green);
-            text << "0 dropouts";
+            segs.push_back ({ "0 dropouts", theme::green, false });
         }
 
         if (systemProblems.isNotEmpty())
+            segs.push_back ({ systemProblems, drops == 0 ? theme::amber : theme::textDim, false, true });
+
+        // side by side, the font shrinks (down to 8) before anything is cut
+        float fs = 10.0f;
+        const int gap = 7;
+        auto measure = [&] (float size)
         {
-            if (drops == 0)
-                g.setColour (theme::amber);
-            text << " \xc2\xb7 " << systemProblems;
+            int w = 0;
+            for (auto& sg : segs)
+                w += juce::GlyphArrangement::getStringWidthInt (theme::font (size, sg.bold), sg.text) + gap;
+            return w - gap;
+        };
+        while (fs > 8.0f && measure (fs) > status.getWidth())
+            fs -= 0.5f;
+
+        // still too wide: the secondary bits (time since, Mac problems) give way, never the counters
+        while (measure (fs) > status.getWidth())
+        {
+            auto it = std::find_if (segs.rbegin(), segs.rend(), [] (const Seg& sg) { return sg.optional; });
+            if (it == segs.rend())
+                break;
+            segs.erase (std::next (it).base());
         }
 
-        g.drawFittedText (text, status, juce::Justification::centredLeft, 1, 0.7f);   // smaller, never cut
+        auto cursor = status;
+        for (auto& sg : segs)
+        {
+            const auto f = theme::font (fs, sg.bold);
+            const auto w = juce::GlyphArrangement::getStringWidthInt (f, sg.text);
+            g.setColour (sg.colour);
+            g.setFont (f);
+            g.drawText (sg.text, cursor.removeFromLeft (w + 2), juce::Justification::centredLeft, false);
+            cursor.removeFromLeft (gap - 2);
+            if (cursor.getWidth() <= 0)
+                break;
+        }
     }
 
     // device info

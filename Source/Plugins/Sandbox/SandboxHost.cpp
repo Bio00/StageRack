@@ -1,5 +1,6 @@
 #include "SandboxHost.h"
 #include "SandboxShared.h"
+#include "WorkgroupShare.h"
 #include "../PluginManager.h"
 #include "../../Engine/Rack.h"
 
@@ -35,14 +36,17 @@ class AudioThread final : public juce::Thread
 {
 public:
     AudioThread (Channel& c, juce::AudioPluginInstance& p, juce::SpinLock& pl, juce::SpinLock& cl,
-                 juce::Array<juce::AudioProcessorParameter*> params)
-        : juce::Thread ("StageRack sandbox audio"), channel (c), plugin (p), processLock (pl), consumeLock (cl), parameters (params) {}
+                 juce::Array<juce::AudioProcessorParameter*> params, void* deviceWorkgroup)
+        : juce::Thread ("StageRack sandbox audio"), channel (c), plugin (p), processLock (pl), consumeLock (cl), parameters (params), workgroup (deviceWorkgroup) {}
 
     std::atomic<double> lastBlockMs { 0.0 };
 
     void run() override
     {
         auto& s = channel.get();
+        // the same deadline group as the host's own audio threads (the thread is already realtime here)
+        wg::Membership membership (workgroup);
+        s.wgStatus.store (workgroup == nullptr ? -1 : membership.error(), std::memory_order_relaxed);
         std::uint32_t last = s.done.load();
         juce::MidiBuffer midi;
         midi.ensureSize (2048);
@@ -87,9 +91,13 @@ public:
                 if (n > 0)
                 {
                     const juce::ScopedLock cl (plugin.getCallbackLock());
-                    if (plugin.isSuspended()) {}
-                    else if (s.bypassed.load() != 0) plugin.processBlockBypassed (buffer, midi);
-                    else                             plugin.processBlock (buffer, midi);
+                    if (plugin.isSuspended())         s.blocksSkipped.fetch_add (1, std::memory_order_relaxed);
+                    else
+                    {
+                        s.blocksProcessed.fetch_add (1, std::memory_order_relaxed);
+                        if (s.bypassed.load() != 0) plugin.processBlockBypassed (buffer, midi);
+                        else                        plugin.processBlock (buffer, midi);
+                    }
                 }
             }
 
@@ -108,6 +116,7 @@ private:
     juce::SpinLock& processLock;
     juce::SpinLock& consumeLock;
     juce::Array<juce::AudioProcessorParameter*> parameters;
+    void* workgroup;
 };
 
 class EditorWindow final : public juce::DocumentWindow
@@ -158,6 +167,7 @@ private:
     juce::Array<juce::AudioProcessorParameter*> params;
     std::vector<float> textShownFor;
     int ticks = 0, latency = -1;
+    void* deviceWorkgroup = nullptr;
 
     void reply (const juce::ValueTree& request, juce::ValueTree r)
     {
@@ -167,7 +177,9 @@ private:
 
     void startAudio (double sr, int bs)
     {
-        audio = std::make_unique<AudioThread> (*channel, *plugin, processLock, consumeLock, params);
+        if (deviceWorkgroup != nullptr) { wg::release (deviceWorkgroup); deviceWorkgroup = nullptr; }
+        deviceWorkgroup = wg::fetch (channel->getName());   // the device may have changed since the last prepare
+        audio = std::make_unique<AudioThread> (*channel, *plugin, processLock, consumeLock, params, deviceWorkgroup);
         audio->startRealtimeThread (juce::Thread::RealtimeOptions{}.withPeriodMs (1000.0 * bs / juce::jmax (1.0, sr)));
     }
 
@@ -220,6 +232,7 @@ private:
             channel->get().latency = plugin->getLatencySamples();
             latency = plugin->getLatencySamples();
 
+            r.setProperty ("pid", (int) getpid(), nullptr);
             r.setProperty ("name", plugin->getName(), nullptr);
             r.setProperty ("ins", plugin->getTotalNumInputChannels(), nullptr);
             r.setProperty ("outs", plugin->getTotalNumOutputChannels(), nullptr);
@@ -346,6 +359,8 @@ private:
         for (int i = 0; i < juce::jmin (params.size(), Shared::maxParams); ++i)
         {
             const auto v = params[i]->getValue();
+            if (v != s.values[i].load (std::memory_order_relaxed))
+                s.paramEpoch.fetch_add (1, std::memory_order_relaxed);
             s.values[i].store (v, std::memory_order_relaxed);
 
             if (allTexts || v != textShownFor[(size_t) i])

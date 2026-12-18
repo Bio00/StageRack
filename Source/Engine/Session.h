@@ -51,6 +51,9 @@ public:
     /** Adds `count` racks in one edit (one undo step). Inputs: consecutive, after the highest
         input used by any rack; outputs: like the last rack. */
     void addRacks (int count, bool stereoInputs);
+    /** GUI only (set by MainComponent): asked before racks are added or duplicated, `count` new
+        ones; false = refuse (the CPU is nearly full: one more chain would make every rack drop). */
+    std::function<bool (int count)> addGuard;
     /** Buses & sends on/off for this session (saved with it). */
     void setRoutingEnabled (bool);
     /** New rack set as the first free bus (turns routing on). nullptr if A..H are all used. */

@@ -15,7 +15,9 @@ namespace stagerack
       overload notification stays silent in some of these cases (measured with the Mac's
       speakers), the host time does not.
     The audio thread only writes atomics and a lock-free ring of events; the message thread
-    reads the counters and drains the ring into a log (see DropoutLog). */
+    reads the counters and drains the ring into a log (see DropoutLog).
+
+*/
 class DropoutMonitor
 {
 public:
@@ -101,7 +103,7 @@ public:
     juce::uint32 getLate() const noexcept     { return lateCount.load (std::memory_order_relaxed); }
     juce::uint32 getSkipped() const noexcept  { return skippedCount.load (std::memory_order_relaxed); }
     juce::uint32 getSilent() const noexcept   { return silentCount.load (std::memory_order_relaxed); }
-    juce::uint32 getTotal() const noexcept    { return getLate() + getSkipped() + getSilent(); }
+    juce::uint32 getTotal() const noexcept    { return getLate() + getSkipped() + getSilent(); }   // audible kinds only
     juce::uint64 getLastDropCallback() const noexcept { return lastDropCallback.load (std::memory_order_relaxed); }
 
     /** Message thread: the counters start again from 0 (the log keeps everything). */

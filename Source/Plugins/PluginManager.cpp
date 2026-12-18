@@ -1,6 +1,7 @@
 #include "PluginManager.h"
 #include <set>
 #include "Sandbox/SandboxedPlugin.h"
+#include "Sandbox/IsolationPolicy.h"
 #include "CLAPPluginFormat.h"
 #include "../Engine/Rack.h"
 #include "../Engine/HopAligner.h"
@@ -214,7 +215,7 @@ void PluginManager::createPlugin (const juce::PluginDescription& desc, double sa
 
 void PluginManager::createPluginNow (const juce::PluginDescription& desc, double sampleRate, int blockSize, Callback cb)
 {
-    if (isolatePlugins.load())
+    if (sandbox::IsolationPolicy::shouldIsolate (desc, isCrashOnLoad (desc)))
     {
         // a crash there only takes the child down
         sandbox::SandboxedPlugin::createAsync (desc, sampleRate, blockSize, std::move (cb));

@@ -167,6 +167,7 @@ std::unique_ptr<juce::AudioPluginInstance> Rack::setPlugin (int slot, std::uniqu
         s.wakeNeed = 0;
         s.wakeProbeMs = 0.0f;
         s.wakeProbeStreak = 0;
+        s.hopSlowRun = 0;
         s.bypassState = Slot::bpActive;
         s.flushWanted = false;
         s.flushedParams = 0;
@@ -371,6 +372,9 @@ void Rack::prepare (double sr, int devBlock)
         twinBuffer.clear();
         dryBuffer.setSize (maxPluginChannels, juce::jmax (deviceBlockSize, pluginBlockSize), false, true, false);
         dryBuffer.clear();
+        rackDry.setSize (2, juce::jmax (deviceBlockSize, pluginBlockSize), false, true, false);
+        rackDry.clear();
+        rackWet = bypassed.load() ? 0.0f : 1.0f;
         midi.ensureSize (2048);
         gain.reset (sr, 0.02);
         gain.setCurrentAndTargetValue (juce::Decibels::decibelsToGain (gainDb.load()));
@@ -433,8 +437,12 @@ void Rack::callPlugin (Slot& s, juce::AudioPluginInstance& inst, juce::AudioBuff
     if (auwg::enabled.load (std::memory_order_relaxed))
     {
         auto* wg = auwg::current.load (std::memory_order_relaxed);
-        s.au.notify (inst, wg);       // each checks it belongs to `inst`
-        s.auTwin.notify (inst, wg);
+        const bool change = s.au.contextMayChange (inst, wg) | s.auTwin.contextMayChange (inst, wg);
+        if (! change)
+        {
+            s.au.notify (inst, wg);       // each checks it belongs to `inst`
+            s.auTwin.notify (inst, wg);
+        }
     }
 
     if (inst.isSuspended())
@@ -760,6 +768,15 @@ void Rack::processSlot (Slot& s, juce::AudioBuffer<float>& buf, int numSamples) 
             s.hopWaitMs.store (old < 0.0f ? wait : old + 0.05f * (wait - old), std::memory_order_relaxed);
 
             probeWait = wait;
+
+            // Safety net. The probes above are only taken after an idle gap and while no assist covers the call; if
+            // they never get a slow sample (cores kept awake by something else while they ran, an odd phase layout)
+            // the type stays "no need" and every hop waits ~0.4 ms for a sleeping core: at 16 samples that is a
+            // dropout per hop (seen 2026-12-11: 0.55 ms per hop, thousands of lates, until the Mac was restarted).
+            // 50 hops in a row that wait long is not a preempted call: the assist helps, switch it on for good.
+            s.hopSlowRun = wait > hopSlowMs ? s.hopSlowRun + 1 : 0;
+            if (s.hopSlowRun >= hopSlowRunNeeded && s.wakeNeed.load (std::memory_order_relaxed) == 0)
+                s.wakeNeed.store (1, std::memory_order_relaxed);
         }
 
         const auto n = s.heavyCount.load (std::memory_order_relaxed);
@@ -834,7 +851,17 @@ void Rack::runChain (juce::AudioBuffer<float>& buf, int numSamples) noexcept
     const bool measureCpu = measureCpuTime.load (std::memory_order_relaxed);   // a syscall: only for --bench
     const auto c0 = measureCpu ? threadCpuMs() : 0.0;
 
-    if (! bypassed.load (std::memory_order_relaxed))
+    // Whole-rack bypass is a short crossfade, not a cut: the chain keeps running while it fades out and
+    // runs again while it fades in (a hard switch is a click as soon as the chain changes the signal at all).
+    const bool rackByp = bypassed.load (std::memory_order_relaxed);
+    const float wetTarget = rackByp ? 0.0f : 1.0f;
+    const bool crossfade = rackWet != wetTarget && numSamples <= rackDry.getNumSamples();
+    if (! crossfade) rackWet = wetTarget;
+    if (crossfade)
+        for (int c = 0; c < 2; ++c)
+            rackDry.copyFrom (c, 0, buf, juce::jmin (c, buf.getNumChannels() - 1), 0, numSamples);
+
+    if (rackWet > 0.0f || ! rackByp)
     {
         const bool meters = slotMetersOn.load (std::memory_order_relaxed);
 
@@ -850,6 +877,24 @@ void Rack::runChain (juce::AudioBuffer<float>& buf, int numSamples) noexcept
                         s.outMeter[c].push (buf.getMagnitude (juce::jmin (c, nc - 1), 0, numSamples));
                 }
             }
+    }
+
+    if (crossfade)
+    {
+        const float step = (float) (1000.0 / (rackBypassFadeMs * sampleRate));
+        const float w0 = rackWet;
+        for (int c = 0; c < juce::jmin (2, buf.getNumChannels()); ++c)
+        {
+            auto* wet = buf.getWritePointer (c);
+            const auto* dry = rackDry.getReadPointer (c);
+            float w = w0;
+            for (int i = 0; i < numSamples; ++i)
+            {
+                w = wetTarget > w ? juce::jmin (wetTarget, w + step) : juce::jmax (wetTarget, w - step);
+                wet[i] = dry[i] + (wet[i] - dry[i]) * w;
+            }
+            if (c == 0) rackWet = w;
+        }
     }
 
     const auto ms = juce::Time::highResolutionTicksToSeconds (juce::Time::getHighResolutionTicks() - t0) * 1000.0;

@@ -1,0 +1,11 @@
+name: Feature request
+description: An idea for live use
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes: { label: What do you need to do at a show?, description: The situation first, the idea second }
+    validations: { required: true }
+  - type: textarea
+    id: idea
+    attributes: { label: Idea (optional) }

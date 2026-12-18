@@ -602,8 +602,15 @@ public:
             g.setFont (theme::font (10.0f));
             auto foot = b.reduced (dense ? 4.0f : 6.0f, 3.0f).removeFromBottom (12);
             juce::String left = dense ? juce::String() : shortFormat (p->getPluginDescription().pluginFormatName);
-            if (sandbox::SandboxedPlugin::isSandboxed (p))
-                left << (left.isEmpty() ? "ISO" : " ISO");   // experimental: runs in its own process
+            if (auto* iso = dynamic_cast<sandbox::SandboxedPlugin*> (p))
+            {
+                // runs in its own process; a crash shows here (restarting / down)
+                const auto st = iso->getStatus();
+                left << (left.isEmpty() ? "" : " ") << (st == sandbox::SandboxedPlugin::Status::running ? "ISO"
+                                                       : st == sandbox::SandboxedPlugin::Status::restarting ? "ISO RESTARTING" : "ISO DOWN");
+                if (iso->getRestartCount() > 0 && st == sandbox::SandboxedPlugin::Status::running)
+                    left << " x" << iso->getRestartCount();
+            }
 
             if (sl.viewMode == 0 && hiddenRows > 0)
                 left << (dense ? "+" : "  +") << hiddenRows << (dense ? "" : " par.");
@@ -674,6 +681,18 @@ public:
 
         if (metersMoved)
             repaint (bodyArea().toNearestInt());
+
+        // the ISO badge (restarting / down / restarts): the footer repaints only when it changes
+        {
+            int isoCode = 0;
+            if (auto* iso = dynamic_cast<sandbox::SandboxedPlugin*> (p))
+                isoCode = 1 + (int) iso->getStatus() + 4 * iso->getRestartCount();
+            if (isoCode != shownIso)
+            {
+                shownIso = isoCode;
+                repaint (getLocalBounds().removeFromBottom (20));
+            }
+        }
 
         if (bypassed != shownBypass || selected != shownSelected || thumbVersion != shownThumb)
         {
@@ -1434,7 +1453,7 @@ private:
     juce::Rectangle<float> powerArea, viewArea;
     bool dragOver = false, shownBypass = false, shownSelected = false, showFooter = true, vertical = false;
     int statsTick = 0, cpuNow = -1;
-    int shownCpu = -2, shownView = -1, shownThumb = -1, hiddenRows = 0, shownMeters = 0, shownLatency = -1;
+    int shownIso = 0, shownCpu = -2, shownView = -1, shownThumb = -1, hiddenRows = 0, shownMeters = 0, shownLatency = -1;
     static constexpr int numViews = 3;
     juce::Array<PluginMeter> allMeters;    // the plugin's own meters (see PluginMeters)
     juce::Array<PluginMeter> meters;       // the ones shown (not in Slot::hiddenMeters)

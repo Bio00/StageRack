@@ -92,6 +92,7 @@ public:
         std::atomic<int> wakeNeed { 0 };
         float wakeProbeMs = 0.0f;   // audio thread: worst unassisted wait seen
         int wakeProbeStreak = 0;    // audio thread: consecutive slow unassisted probes
+        int hopSlowRun = 0;         // audio thread: consecutive hops (any, probe or not) that waited long for the plugin's helper
         // message thread only (watchHops)
         const void* watchPlugin = nullptr;
         juce::uint64 watchSince = 0;
@@ -135,6 +136,8 @@ public:
     /** Index of the device callback being processed (set by the engine before each callback). */
     juce::uint64 callbackIndex = 0;
     static inline std::atomic<bool> wakeProbeNow { false };   // set by the engine: this callback's hops are unassisted after an idle gap
+    static constexpr float hopSlowMs = 0.16f;    // safety net: a hop waiting this long ...
+    static constexpr int hopSlowRunNeeded = 50;  // ... this many hops in a row (200 ms) turns the assist on, whatever the probes said
     static constexpr float wakeNeedMs = 0.08f;   // unassisted wait above this = the assist helps
     static inline int wakeNeedProbes = 3;        // ... in this many probes in a row (bench: --wake-probes)
 
@@ -358,6 +361,9 @@ private:
     juce::SpinLock processLock;     // plugin chain structure
 
     juce::AudioBuffer<float> buffer;       // device-side rack bus
+    juce::AudioBuffer<float> rackDry;      // input of the chain while the whole rack fades in or out of bypass (2 channels)
+    float rackWet = 1.0f;                  // audio thread: 1 = chain heard, 0 = rack bypassed (moves over rackBypassFadeMs)
+    static constexpr double rackBypassFadeMs = 10.0;
     juce::AudioBuffer<float> preBuffer;    // pre-fader copy, only while a pre-fader send is on
     juce::AudioBuffer<float> tempoTapBuffer;   // tempo detector taps (see tempoTapMask)
     std::array<bool, 4> tempoTapValid {};

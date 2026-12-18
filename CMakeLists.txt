@@ -7,7 +7,7 @@ set(CMAKE_OSX_DEPLOYMENT_TARGET "11.0" CACHE STRING "Minimum macOS version")
 # Universal binary: runs natively on Apple Silicon and Intel Macs.
 set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Target architectures")
 
-project(StageRack VERSION 0.13.0 LANGUAGES C CXX OBJC OBJCXX)
+project(StageRack VERSION 0.14.2 LANGUAGES C CXX OBJC OBJCXX)
 
 # Pre-release label ("beta", "" for a final release). The full version ("0.2.0-beta") must match
 # the GitHub release tag ("v0.2.0-beta"): the built-in updater compares them.
@@ -65,16 +65,21 @@ target_sources(StageRack PRIVATE
     Source/Engine/HopAligner.cpp
     Source/Engine/CoreWakeAssist.cpp
     Source/Engine/CoreAudioProbe.cpp
+    Source/Engine/Guardian.cpp
+    Source/Engine/ShowMode.mm
     Source/Engine/DeviceGuard.cpp
+    Source/Engine/PerfTest.cpp
     Source/Engine/TempoEngine.cpp
     Source/Engine/TempoOutput.cpp
     Source/Engine/MidiControl.cpp
     Source/Engine/SystemHealth.mm
     Source/Plugins/PluginManager.cpp
     Source/Plugins/Sandbox/SandboxHost.cpp
+    Source/Plugins/Sandbox/IsolationPolicy.cpp
     Source/Plugins/Sandbox/SandboxedPlugin.cpp
     Source/Plugins/CLAPPluginFormat.mm
     Source/UI/MainComponent.cpp
+    Source/UI/OpsSettings.cpp
     Source/UI/RackComponent.cpp
     Source/UI/EditController.cpp
     Source/UI/SceneListComponent.cpp
@@ -83,6 +88,7 @@ target_sources(StageRack PRIVATE
     Source/UI/AudioDevicePanel.cpp
     Source/UI/AutomixerWindow.cpp
     Source/UI/TempoWindow.cpp
+    Source/UI/PerformanceTestWindow.cpp
     Source/UI/EditGroupsWindow.cpp
     Source/UI/MidiMapOverlay.cpp
     Source/UI/MidiWindow.cpp
@@ -91,6 +97,7 @@ target_sources(StageRack PRIVATE
     Source/UI/PluginThumbnail.mm
     Source/UI/PluginMeters.mm
     Source/Plugins/AuWorkgroup.mm
+    Source/Plugins/Sandbox/WorkgroupShare.mm
     Source/UI/AppMenu.mm
     Source/UI/PluginBrowser.cpp
     Source/UI/PluginManagerWindow.cpp
@@ -147,6 +154,7 @@ target_link_libraries(StageRack PRIVATE
         juce::juce_gui_extra
         juce::juce_osc
         "-framework AVFoundation"
+        "-framework IOKit"
     PUBLIC
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags

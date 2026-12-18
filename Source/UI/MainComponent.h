@@ -44,6 +44,8 @@ public:
         quitTimeoutSeconds: everything is saved before, so a plugin that never returns from its
         destructor (seen: De-Feedback AU waiting on itself) cannot hang the quit. */
     void prepareToQuit (bool armQuitWatchdog = false);
+    /** The real app window only (not the CLI tools): arms the crash guardian, Show mode at launch. */
+    void startOps();
     static constexpr int quitTimeoutSeconds = 5;
 
     void paint (juce::Graphics&) override;
@@ -89,6 +91,9 @@ private:
 
     bool verticalLayout = false;
     int latencyCheckCounter = 0;
+    int testDupLeft = -1, testDupEvery = 0;   // STAGERACK_TEST_DUP (see timerCallback)
+    double testDupAt = 0.0;
+    bool addGuardShown = false;   // the "CPU nearly full" notice is up: no second one on top
     bool sessionSettling = true;   // plugins loading / aligning: dropouts are logged, the counter restarts after
 
     theme::LookAndFeel lnf;
@@ -142,6 +147,8 @@ private:
     void commonConstructorTail();
     void openSettings (int page = -1);   // page: 0 audio device ... (-1 = the last one shown)
     void featuresChanged();
+    void toggleShowMode();   // Audio > Show Mode (ShowMode.h)
+    void applyOpsSettings(); // crash guardian + Show mode options in force (OpsSettings.cpp)
     void sendStyleChanged();
     void repaintEverything();   // every component, also the cached rack images
     juce::ValueTree captureAppSettings();

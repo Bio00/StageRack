@@ -44,9 +44,9 @@ if [ -z "$NOTES" ]; then
 <!-- install -->
 ### Installazione
 - Da 0.2.0-beta in poi: StageRack propone l'aggiornamento all'avvio (o menu StageRack → Check for Updates...). L'audio si ferma per qualche secondo: non farlo durante uno spettacolo. Dopo l'aggiornamento le novità compaiono in una finestra (e restano nel menu StageRack → What's New...).
-- Prima installazione: scarica \`$(basename "$ZIP")\`, sposta \`StageRack.app\` in Applicazioni, la prima volta tasto destro → **Apri** (firma ad-hoc, non Developer ID Apple).
+- Prima installazione: scarica \`$(basename "$ZIP")\`, sposta \`StageRack.app\` in Applicazioni, la prima volta: Impostazioni di Sistema → Privacy e sicurezza → **Apri comunque** (firma ad-hoc, non Developer ID Apple).
 
-È una **beta**: provala bene prima di usarla su un palco vero. Segnalazioni nelle Issues.
+È una **beta**: provala bene prima di usarla su un palco vero. Segnalazioni: StageRack menu → Report a Problem… nell'app, oppure le Issues.
 
 Licenza: GNU AGPLv3 (usa JUCE).
 EOT

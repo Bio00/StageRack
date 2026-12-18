@@ -1,10 +1,20 @@
 #include <map>
+#include <signal.h>
+#include <CoreFoundation/CoreFoundation.h>
+#include <unistd.h>
 #pragma once
 
 #include "Engine/AudioEngine.h"
 #include "Engine/Autosave.h"
 #include "Engine/HopAligner.h"
+#include "Engine/PerfStats.h"
+#include "Engine/PerfTest.h"
+#include "UI/PerformanceTestWindow.h"
+#include "UI/Theme.h"
+#include "UI/ProblemReport.h"
+#include "PerfTestCli.h"
 #include "Plugins/PluginManager.h"
+#include "Plugins/Sandbox/SandboxedPlugin.h"
 #include "Update/Updater.h"
 #include "PluginProbe.h"
 #include "TempoTest.h"
@@ -253,7 +263,12 @@ inline int runDeviceBenchmark (const juce::StringArray& args)
         for (int s = 0; s < perRack; ++s)
         {
             juce::String err;
-            auto p = fm.createPluginInstance (*found[0], sr, bs, err);
+            // --isolate: every instance in its own process (sandbox), to measure what isolation costs
+            std::unique_ptr<juce::AudioPluginInstance> p;
+            if (args.contains ("--isolate"))
+                p = sandbox::SandboxedPlugin::createBlocking (*found[0], sr, bs, err);
+            else
+                p = fm.createPluginInstance (*found[0], sr, bs, err);
             if (p == nullptr) { std::cout << "create failed: " << err << std::endl; return 1; }
             Rack::configurePlugin (*p, sr, bs);
             applySetArgs (*p, args);   // --set Name=Value (e.g. EverClean: --set Active=On)
@@ -514,6 +529,10 @@ inline int runDeviceBenchmark (const juce::StringArray& args)
     for (int r = 0; r < engine.getNumRacks(); ++r)
         engine.getRack (r).slotMetersOn = args.contains ("--slot-meters");
 
+    // the main run loop for ms (the bench itself runs on the message thread: callAsync work, such as
+    // noticing and restarting a crashed plugin process, needs it)
+    auto runLoopFor = [] (int ms) { CFRunLoopRunInMode (kCFRunLoopDefaultMode, ms * 0.001, false); };
+
     auto runFor = [&] (const char* label, int workers)
     {
         engine.presetWorkerThreads (workers);
@@ -533,10 +552,78 @@ inline int runDeviceBenchmark (const juce::StringArray& args)
         // including an IO thread woken late, which the callback's own timing cannot see
         juce::Thread::sleep (2000);
         const auto xruns0 = dev->getXRunCount();
+        // isolated plugins: their first blocks are cold (a plugin's first hop can take 100+ ms) and pass dry;
+        // what counts is what happens after the warm-up
+        juce::uint32 dryBase = 0, lateBase = 0;
+        for (int r = 0; r < engine.getNumRacks(); ++r)
+            for (int s = 0; s < Rack::maxSlots; ++s)
+                if (auto* sp = dynamic_cast<sandbox::SandboxedPlugin*> (engine.getRack (r).getPlugin (s)))
+                    { dryBase += sp->getDryBlocks(); lateBase += sp->getLateBlocks(); }
+        const auto jsonThreads0 = perf::sampleThreads();   // --json: CPU per thread over the measuring window
+        const auto jsonWall0 = juce::Time::getMillisecondCounterHiRes();
         // --seconds N: longer measuring window (default 10 s) for rare events such as a neighbour's drops
         const auto secIdx = args.indexOf ("--seconds");
-        juce::Thread::sleep (secIdx >= 0 ? juce::jmax (1, args[secIdx + 1].getIntValue()) * 1000 : 10000);
+        const int windowMs = secIdx >= 0 ? juce::jmax (1, args[secIdx + 1].getIntValue()) * 1000 : 10000;
+
+        // --churn N: add N empty racks while the audio runs, one every 300 ms (what the "add rack" button does:
+        // the graph is replanned and plugins change thread). If the callbacks stop for 5 s: report and exit.
+        const auto churnIdx = args.indexOf ("--churn");
+        int churnLeft = churnIdx >= 0 ? args[churnIdx + 1].getIntValue() : 0;
+        static std::atomic<bool> watching { true };
+        if (churnIdx >= 0 || args.contains ("--watchdog") || args.contains ("--wgchurn"))
+            std::thread ([&] {
+                int stuck = 0; auto last = proxy.count.load();
+                while (watching.load()) {
+                    std::this_thread::sleep_for (std::chrono::milliseconds (100));
+                    const auto now = proxy.count.load();
+                    stuck = now == last ? stuck + 1 : 0; last = now;
+                    if (stuck >= 50) { std::cout << "      HANG: no callback for 5 s" << std::endl; std::_Exit (3); }
+                }
+            }).detach();
+        // --kill-child S (with --isolate): SIGSEGV to one plugin process at S seconds while the others keep running;
+        // the message loop runs meanwhile (a lost child is noticed and restarted there)
+        const auto killIdx = args.indexOf ("--kill-child");
+        const bool killTest = killIdx >= 0 && args.contains ("--isolate");
+        const int killAtMs = killTest ? juce::jlimit (1000, windowMs - 1000, args[killIdx + 1].getIntValue() * 1000) : -1;
+        for (int waited = 0; waited < windowMs; waited += 100)
+        {
+            if (killTest && waited == killAtMs)
+            {
+                juce::ChildProcess pg;
+                pg.start ("pgrep -P " + juce::String ((int) getpid()));
+                const auto victims = juce::StringArray::fromLines (pg.readAllProcessOutput().trim());
+                if (victims.isEmpty()) std::cout << "  kill-child: no child process found" << std::endl;
+                else
+                {
+                    std::cout << "  kill-child: SIGSEGV to process " << victims[0] << " at " << killAtMs / 1000 << " s" << std::endl;
+                    ::kill ((pid_t) victims[0].getIntValue(), SIGSEGV);
+                }
+            }
+            // --wgchurn: the device's workgroup object changes (as when the device restarts): the engine tells every AU
+            // its render context again, on the audio thread
+            if (args.contains ("--wgchurn") && waited % 100 == 0)
+            {
+                static bool flip = false;
+                flip = ! flip;
+                auwg::releaseWorkgroup (auwg::current.exchange (flip ? nullptr : auwg::copyDeviceWorkgroup (dev->getName())));
+                auwg::noteChange();
+            }
+
+            if (churnLeft > 0 && waited % 300 == 0)
+            {
+                const auto before = proxy.count.load();
+                const auto t0 = juce::Time::getMillisecondCounter();
+                engine.addRack();
+                --churnLeft;
+                std::cout << "      churn: rack added (" << (juce::Time::getMillisecondCounter() - t0) << " ms, callbacks so far " << before << ")" << std::endl;
+            }
+
+            if (killTest) runLoopFor (100); else juce::Thread::sleep (100);
+        }
+        watching = false;
         const auto xruns = dev->getXRunCount() - xruns0;
+        const auto jsonThreads1 = perf::sampleThreads();
+        const auto jsonWallSec = (juce::Time::getMillisecondCounterHiRes() - jsonWall0) * 0.001;
         std::cout << "      rack 1 input peak (last 12 s): " << juce::String (juce::Decibels::gainToDecibels (engine.getRack (0).inMeter[0].readAndReset()), 1)
                   << " dBFS, output peak " << juce::String (juce::Decibels::gainToDecibels (engine.getRack (0).outMeter[0].readAndReset()), 1) << " dBFS" << std::endl;
 
@@ -596,6 +683,56 @@ inline int runDeviceBenchmark (const juce::StringArray& args)
                   << " ms  worst " << juce::String (worst, 3) << " ms  over budget (" << juce::String (proxy.period, 2)
                   << " ms): " << late << "  device overloads " << xruns << std::endl;
 
+        if (args.contains ("--isolate"))
+        {
+            juce::uint32 dry = 0, lateB = 0, proc = 0, skip = 0; int n = 0, wgJoined = 0; double rt = 0;
+            for (int r = 0; r < engine.getNumRacks(); ++r)
+                for (int s = 0; s < Rack::maxSlots; ++s)
+                    if (auto* sp = dynamic_cast<sandbox::SandboxedPlugin*> (engine.getRack (r).getPlugin (s)))
+                    {
+                        dry += sp->getDryBlocks(); lateB += sp->getLateBlocks(); rt += sp->getRoundTripMs(); wgJoined += sp->getWorkgroupStatus() == 0 ? 1 : 0; proc += sp->getChildProcessed(); skip += sp->getChildSkipped(); ++n;
+                    }
+            int victimsDry = 0, othersDry = 0, restartsTotal = 0; bool allAlive = true;
+            for (int r = 0; r < engine.getNumRacks(); ++r)
+                for (int s = 0; s < Rack::maxSlots; ++s)
+                    if (auto* sp = dynamic_cast<sandbox::SandboxedPlugin*> (engine.getRack (r).getPlugin (s)))
+                    {
+                        restartsTotal += sp->getRestartCount(); allAlive = allAlive && sp->isChildAlive();
+                        (sp->getRestartCount() > 0 ? victimsDry : othersDry) += (int) sp->getDryBlocks();
+                        if (sp->getRestartCount() > 0)
+                            std::cout << "      rack " << r + 1 << ": restarted " << sp->getRestartCount() << "x, dry blocks " << (int) sp->getDryBlocks()
+                                      << ", alive " << (sp->isChildAlive() ? "yes" : "NO") << std::endl;
+                    }
+            if (args.contains ("--kill-child"))
+                std::cout << (restartsTotal == 1 && allAlive ? "  PASS" : "  FAIL") << "  crash contained: " << restartsTotal << " plugin restarted and back, every process alive; the others passed "
+                          << othersDry << " blocks dry (late blocks only, the machine decides), the callbacks never stopped" << std::endl;
+            const auto wgState = juce::String (wgJoined) + "/" + juce::String (n) + " joined";
+            std::cout << "      isolated plugins " << n << ": after warm-up blocks passed dry " << (int) (dry - dryBase) << ", late " << (int) (lateB - lateBase) << " (before: " << (int) dryBase << " dry, " << (int) lateBase << " late)"
+                      << ", child processed " << (int) proc << ", workgroup " << wgState << " skipped " << (int) skip << ", last round trip avg " << juce::String (rt / juce::jmax (1, n), 3) << " ms" << std::endl;
+        }
+
+        // --json <file>: the result as the in-app performance test reads it (see Engine/PerfStats.h)
+        if (const auto ji = args.indexOf ("--json"); ji >= 0)
+        {
+            perf::Result pr;
+            pr.kind = "synthetic";
+            pr.whenMs = juce::Time::currentTimeMillis();
+            pr.device = dev->getName();
+            pr.plugin = found[0]->name;
+            pr.sampleRate = dev->getCurrentSampleRate();
+            pr.bufferSamples = dev->getCurrentBufferSizeSamples();
+            pr.budgetMs = proxy.period;
+            pr.seconds = jsonWallSec;
+            pr.racks = numRacks;
+            pr.perRack = args.indexOf ("--per-rack") >= 0 ? juce::jlimit (1, Rack::maxSlots, args[args.indexOf ("--per-rack") + 1].getIntValue()) : 1;
+            pr.workers = workers < 0 ? WorkerPool::getRecommendedWorkerCount() : workers;
+            pr.workgroup = proxy.workgroup;
+            pr.skipped = 0;
+            perf::computeStats (pr, std::vector<float> (proxy.times.begin(), proxy.times.begin() + n), (size_t) skip);
+            pr.threads = perf::threadLoads (jsonThreads0, jsonThreads1, jsonWallSec);
+            juce::File (args[ji + 1]).replaceWithText (juce::JSON::toString (perf::toVar (pr)));
+        }
+
         auto h = proxy.hopCosts;
         if (h.size() > 20)
         {
@@ -640,6 +777,29 @@ namespace stagerack
 /** "StageRack --selftest": engine checks for chaining, latency compensation and mono outputs. */
 inline int runSelfTest()
 {
+    // STAGERACK_RENDER_PERFTEST=<dir>: instead of the checks, draw the performance & latency window to PNG (no device)
+    if (const auto* dir = std::getenv ("STAGERACK_RENDER_PERFTEST"))
+    {
+        juce::Process::setDockIconVisible (false);
+        auto* engine = new AudioEngine();          // leaked on purpose: _Exit below
+        auto* pm = new PluginManager();
+        theme::LookAndFeel lnf;
+        juce::LookAndFeel::setDefaultLookAndFeel (&lnf);
+        renderPerformanceTestWindow (*engine, *pm, juce::File (juce::String::fromUTF8 (dir)));
+        std::fflush (nullptr);
+        std::_Exit (0);
+    }
+
+    // STAGERACK_PERFTEST_CLI=session|synthetic|latency: runs the in-app tests without the window (see PerfTestCli.h)
+    if (const auto* m = std::getenv ("STAGERACK_PERFTEST_CLI"))
+    {
+        juce::Process::setDockIconVisible (false);
+        const auto* a = std::getenv ("STAGERACK_PERFTEST_ARGS");
+        const auto rc = runPerfTestCli (juce::String::fromUTF8 (m), a != nullptr ? juce::String::fromUTF8 (a) : juce::String());
+        std::fflush (nullptr);
+        std::_Exit (rc);
+    }
+
     const int bs = 64;
     const double sr = 48000.0;
     int failures = 0;
@@ -1021,6 +1181,15 @@ inline int runSelfTest()
         s.newSession();
         Autosave a (s);
 
+        {
+            // problem report: nothing that identifies the user or the session survives
+            const auto home = juce::File::getSpecialLocation (juce::File::userHomeDirectory).getFullPathName();
+            const auto txt = problemreport::anonymise ("crash in " + home + "/Documents/MyGig.stagerack at " + home + "/x", "MyGig.stagerack");
+            check (! txt.contains (home) && ! txt.contains ("MyGig") && txt.contains ("~/Documents"), "problem report: home folder and session name removed (" + txt + ")");
+            s.newSession();
+            const auto rep = problemreport::build (s);
+            check (rep.startsWith ("StageRack ") && ! rep.contains (home), "problem report: built without the home folder");
+        }
         check (! Autosave::previousRunCrashed(), "autosave: no marker before start");
         a.start();
         a.tick();
@@ -1115,6 +1284,7 @@ inline int runSelfTest()
     runBudgetSelfTest (check);
     runRoutingSelfTest (check);
     runMidiSelfTest (check);
+    perf::runPerfSelfTest (check);
 
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILED") << std::endl;
     return failures == 0 ? 0 : 1;

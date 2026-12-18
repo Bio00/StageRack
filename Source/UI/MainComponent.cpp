@@ -1,4 +1,5 @@
 #include "MainComponent.h"
+#include "../Plugins/Sandbox/IsolationPolicy.h"
 #include "RackViewMenu.h"
 #include "TopBar.h"
 #include "SceneListComponent.h"
@@ -15,7 +16,11 @@
 #include "../Update/Changelog.h"
 #include "ChangelogWindow.h"
 #include "LogExport.h"
+#include "ProblemReport.h"
 #include "../Engine/CoreAudioProbe.h"
+#include "../Engine/Guardian.h"
+#include "../Engine/ShowMode.h"
+#include "OpsSettings.h"
 #include <thread>
 #include <cstdio>
 
@@ -32,8 +37,8 @@ MainComponent::MainComponent()
     theme::tapFlash = juce::jlimit (0, 4, settings.getIntValue ("tapFlash", 2));
     Rack::defaultViewMode = juce::jlimit (0, 2, settings.getIntValue ("pluginView", 1));   // new plugins: mini view
     Session::outputsFollowInputs = settings.getBoolValue ("outFollowsIn", true);
-    PluginManager::isolatePlugins = settings.getBoolValue ("isolatePlugins", false);   // experimental
     features::load (settings);   // SETTINGS > Features: macro functions the user switched off
+    sandbox::IsolationPolicy::load (settings);   // SETTINGS > Performance > Plugin isolation
     lnf.applyColours();
     juce::LookAndFeel::setDefaultLookAndFeel (&lnf);
 
@@ -66,6 +71,40 @@ MainComponent::MainComponent()
         startAudioDevice();
 
     session = std::make_unique<Session> (engine, pluginManager);
+
+    // Racks added or duplicated while the callback already uses most of its period would push every
+    // rack into dropouts (seen 2026-12-15: ~40 De-Feedback copies at 16 samples, hundreds of LATE a second).
+    // Better a "no" than the drops: the projected load (average load grown by the new racks) must stay
+    // under 50% of the period. Tests and CLI tools do not go through here; STAGERACK_NO_ADD_GUARD=1 turns it off.
+    if (juce::SystemStats::getEnvironmentVariable ("STAGERACK_NO_ADD_GUARD", {}).isEmpty())
+        session->addGuard = [this] (int count)
+        {
+            const int racks = engine.getNumRacks();
+            // the peak (a De-Feedback hop every 4 ms is what goes over, not the average) and, if the
+            // advisor already hears real overload, no new rack at all
+            const double load = juce::jmax (engine.getAverageLoad(), engine.getCallbackLoad());
+            const double projected = load * (double) (racks + count) / (double) juce::jmax (1, racks);
+
+            if (std::getenv ("STAGERACK_GUARD_DEBUG") != nullptr)
+                std::fprintf (stderr, "add-guard: racks %d +%d avg %.2f peak %.2f projected %.2f advisor %d\n", racks, count,
+                              engine.getAverageLoad(), engine.getCallbackLoad(), projected, (int) engine.budget.isActive());
+
+            if (racks < 2 || (! engine.budget.isActive() && (load < 0.10 || projected <= 0.5)))
+                return true;
+
+            if (! addGuardShown)
+            {
+                addGuardShown = true;
+                juce::AlertWindow::showMessageBoxAsync (juce::MessageBoxIconType::WarningIcon, "CPU nearly full",
+                    "The audio engine already uses " + juce::String (juce::roundToInt (load * 100.0))
+                      + "% of the buffer time with " + juce::String (racks) + " racks: adding "
+                      + juce::String (count) + " more would make the audio drop.\n\n"
+                        "Use a bigger buffer, or remove or bypass something first.",
+                    "OK", this, juce::ModalCallbackFunction::create ([safe = juce::Component::SafePointer<MainComponent> (this)] (int)
+                                                                      { if (safe != nullptr) safe->addGuardShown = false; }));
+            }
+            return false;
+        };
     session->onPluginAboutToBeDeleted = [] (juce::AudioPluginInstance* p) { PluginWindow::closeFor (p); };
     session->onRackAboutToBeRemoved = [this] (Rack& r)
     {
@@ -286,9 +325,85 @@ void MainComponent::openAutomixer()
 }
 
 /** SETTINGS > Features changed: what is off disappears everywhere and stops acting. */
+void MainComponent::startOps()
+{
+    auto& settings = pluginManager.getSettings();
+    const auto dataDir = PluginManager::getDataDirectory();
+    guardian::Link::get().allowArming();   // only the real app window arms the crash guardian
+
+    // Reopened by the guardian in the middle of a show: Show mode goes on (the power assertions died with
+    // the old process, Wi-Fi stays off). Any other start: undo what a Show mode that never ended left behind.
+    const bool resumeShow = guardian::wasRestarted() && features::has (features::showMode) && showmode::Controller::wasActiveBeforeCrash (dataDir);
+    if (! resumeShow)
+        showmode::Controller::restoreLeftovers (dataDir);
+
+    OpsHooks::get().toggleShowMode = [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->toggleShowMode(); };
+    OpsHooks::get().settingsChanged = [safe = juce::Component::SafePointer<MainComponent> (this)] { if (safe != nullptr) safe->applyOpsSettings(); };
+    applyOpsSettings();
+
+    const auto show = showmode::Options::load (settings);
+    if (features::has (features::showMode) && (show.startWithApp || resumeShow))
+        showmode::Controller::get().activate (show, false, dataDir, resumeShow);   // never turns Wi-Fi off by itself
+}
+
+void MainComponent::applyOpsSettings()
+{
+    auto& settings = pluginManager.getSettings();
+    auto g = guardian::Settings::load (settings);
+    g.enabled = g.enabled && features::has (features::autoRestart);
+    guardian::Link::get().configure (g, PluginManager::getDataDirectory());
+
+    if (deviceGuard != nullptr)
+        deviceGuard->setAutoReopen (showmode::Options::load (settings).reopenAudio);
+}
+
+void MainComponent::toggleShowMode()
+{
+    auto& c = showmode::Controller::get();
+
+    if (! features::has (features::showMode))
+        return;
+
+    if (c.isActive())
+    {
+        c.deactivate();
+        appMenu.menuItemsChanged();
+        return;
+    }
+
+    const auto o = showmode::Options::load (pluginManager.getSettings());
+    auto go = [safe = juce::Component::SafePointer<MainComponent> (this), o] (bool wifiOk)
+    {
+        showmode::Controller::get().activate (o, wifiOk, PluginManager::getDataDirectory());
+        if (safe != nullptr) safe->appMenu.menuItemsChanged();
+    };
+
+    if (o.wifiOff && showmode::Controller::wifiDevice().isNotEmpty())
+    {
+        auto options = juce::MessageBoxOptions()
+            .withIconType (juce::MessageBoxIconType::QuestionIcon)
+            .withTitle ("Show mode: turn Wi-Fi off?")
+            .withMessage ("Wi-Fi is switched off while Show mode lasts and back on when it ends (or at the next launch if StageRack closes before).\n\n"
+                          "Wired networks (Dante, Ethernet) are not affected.")
+            .withButton ("Turn Wi-Fi off", 1)
+            .withButton ("Keep Wi-Fi on", 2)
+            .withButton ("Cancel", 0)
+            .withAssociatedComponent (this);
+        juce::AlertWindow::showAsync (options, juce::ModalCallbackFunction::create ([go] (int result) { if (result != 0) go (result == 1); }));
+        return;
+    }
+
+    go (false);
+}
+
 void MainComponent::featuresChanged()
 {
     features::save (pluginManager.getSettings());
+
+    if (! features::has (features::showMode))
+        showmode::Controller::get().deactivate();
+
+    applyOpsSettings();   // the guardian follows its feature switch
 
     if (! features::has (features::midi) && midi->isMapMode())
         setMidiMapMode (false);
@@ -652,6 +767,7 @@ void MainComponent::commonConstructorTail()
     juce::PopupMenu extra;
     extra.addItem ("What's New...", [] { showWhatsNew (false); });
     extra.addItem ("Check for Updates...", [this] { updater->checkNow(); });
+    extra.addItem ("Report a Problem...", [this] { problemreport::run (*session); });
     extra.addItem ("Export Logs...", [this] { logexport::run (*session); });
     extra.addSeparator();
     extra.addCommandItem (&commands, cmd::audioSettings, "Settings...");
@@ -1304,7 +1420,16 @@ void MainComponent::timerCallback()
                           juce::String c = session->getFile().getFileName();
                           if (auto* dev = engine.getDeviceManager().getCurrentAudioDevice())
                               c << "  " << dev->getName() << " " << dev->getCurrentBufferSizeSamples() << " smp";
-                          return c << "  " << engine.getNumRacks() << " racks";
+                          c << "  " << engine.getNumRacks() << " racks";
+                          // what this run was: the dev and the official app both write "0.13.0-beta" (build date, path, switches)
+                          const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+                          c << "  | built " << exe.getLastModificationTime().formatted ("%Y-%m-%d %H:%M") << "  "
+                            << exe.getParentDirectory().getParentDirectory().getParentDirectory().getFullPathName()
+                            << "  | workgroup " << (engine.hasWorkgroup() ? "yes" : "NO")
+                            << ", true-bypass " << (features::has (features::trueBypass) ? "on" : "off")
+                            << ", other StageRack apps " << systemhealth::otherStageRackCount()
+                            << ", Mac up " << juce::String (juce::Time::getMillisecondCounterHiRes() / 3600000.0, 1) << " h";
+                          return c;
                       });
 
     // Opening a session loads and aligns plugins (heavy work, a few glitches are normal and
@@ -1326,6 +1451,26 @@ void MainComponent::timerCallback()
                                   dev->getAvailableBufferSizes(), engine.getAverageLoad());
         else
             engine.budget.reset();
+
+        // test hook: STAGERACK_TEST_DUP="n,ms": duplicate the first rack n times, one every ms (the user's Cmd+D in a row), in the real GUI
+        if (! settling && testDupLeft != 0)
+        {
+            if (testDupLeft < 0)
+            {
+                const auto e = juce::SystemStats::getEnvironmentVariable ("STAGERACK_TEST_DUP", {});
+                testDupLeft = e.isNotEmpty() ? e.upToFirstOccurrenceOf (",", false, false).getIntValue() : 0;
+                testDupEvery = e.fromFirstOccurrenceOf (",", false, false).getIntValue();
+                testDupAt = juce::Time::getMillisecondCounterHiRes() + 8000.0;   // let the session settle first
+                if (testDupLeft > 0) dropoutLog->note ("TEST: duplicating the first rack " + juce::String (testDupLeft) + " times");
+            }
+            else if (juce::Time::getMillisecondCounterHiRes() >= testDupAt && engine.getNumRacks() > 0)
+            {
+                session->duplicateRacks ({ engine.getRack (0).getId() });
+                testDupAt = juce::Time::getMillisecondCounterHiRes() + juce::jmax (100, testDupEvery);
+                --testDupLeft;
+                dropoutLog->note ("TEST: rack duplicated");
+            }
+        }
 
         if (! settling && ! uiBenchStarted && juce::SystemStats::getEnvironmentVariable ("STAGERACK_UI_BENCH", {}).isNotEmpty())
         {
@@ -1435,6 +1580,7 @@ bool MainComponent::keyPressed (const juce::KeyPress& key)
     // editing
     if (key == juce::KeyPress ('z', cmd, 0))         { session->undo(); return true; }
     if (key == juce::KeyPress ('z', cmd | shift, 0)) { session->redo(); return true; }
+    if (key == juce::KeyPress ('b', cmd | alt, 0))   { toggleShowMode(); return true; }
     if (key == juce::KeyPress ('m', cmd | shift, 0)) { engine.masterMuted = ! engine.masterMuted.load(); topBar->updateMeters(); return true; }
     if (key == juce::KeyPress ('g', cmd | shift, 0)) { commands.invokeDirectly (cmd::editGroupsOn, false); return true; }   // perform() checks the feature
     if (key == juce::KeyPress ('b', cmd | shift, 0)) { commands.invokeDirectly (cmd::addBus, false); return true; }
@@ -1511,7 +1657,13 @@ void MainComponent::startAudioDevice()
                     safe->openSettings();
             }));
     };
-    deviceGuard->start();
+    deviceGuard->setAutoReopen (showmode::Options::load (pluginManager.getSettings()).reopenAudio);
+
+    if (guardian::restartKind() == guardian::Restart::engineStopped)
+        deviceGuard->hold ("Audio STOPPED after crashes: Audio menu > Start Audio");   // crash loop: nothing opens until the user says so
+    else
+        deviceGuard->start();
+
     engine.getDeviceManager().addChangeListener (this);
 }
 
@@ -1535,6 +1687,13 @@ void MainComponent::loadStartupSession()
         pluginManager.setCrashOnLoad (d, true);
         names.add ("\"" + d.name + "\" (" + d.manufacturerName + " " + d.pluginFormatName
                    + (d.version.isNotEmpty() ? " " + d.version : juce::String()) + ")");
+    }
+
+    if (guardian::wasRestarted())
+    {
+        // reopened by the crash guardian, nobody at the keyboard: leave the offending plugin out (its slots keep it, NOT LOADED)
+        loadStartupSessionNow();
+        return;
     }
 
     session->newSession();
@@ -1561,13 +1720,40 @@ void MainComponent::loadStartupSession()
 
 void MainComponent::loadStartupSessionNow()
 {
+    // The last run did not end normally: offer the problem report once the window is up (nothing is sent by itself)
+    if (Autosave::previousRunCrashed() && ! guardian::wasRestarted())
+        juce::Timer::callAfterDelay (6000, [safe = juce::Component::SafePointer<MainComponent> (this)]
+        {
+            if (safe == nullptr)
+                return;
+
+            juce::AlertWindow::showOkCancelBox (juce::MessageBoxIconType::QuestionIcon, "StageRack did not close normally",
+                "The last run ended unexpectedly. Would you like to report it?\n\n"
+                "You will see exactly what would be shared (version, Mac, plugin names, logs) before anything leaves your Mac; "
+                "your name, computer name and file paths are removed.",
+                "Report...", "Not now", safe,
+                juce::ModalCallbackFunction::create ([safe] (int r)
+                {
+                    if (r == 1 && safe != nullptr)
+                        problemreport::run (*safe->session);
+                }));
+        });
+
     // Reopen the last session: after a crash or reboot at a gig you're back in one click.
     // If the previous run crashed with unsaved changes, offer the autosave first (before
     // creating any plugin: loading the session twice would be slow).
     if (auto rec = Autosave::previousRunCrashed() ? Autosave::readRecovered() : Autosave::Recovered {}; rec.root.isValid())
     {
         session->newSession();
-        offerRecovery (std::move (rec));
+
+        if (guardian::wasRestarted())
+        {
+            // reopened by the crash guardian: restore without asking (nobody is at the keyboard)
+            session->loadFromTree (rec.root, rec.sourceFile.existsAsFile() ? rec.sourceFile : juce::File(), true);
+            autosave->start();
+        }
+        else
+            offerRecovery (std::move (rec));
     }
     else
     {
@@ -1722,6 +1908,7 @@ juce::PopupMenu MainComponent::AppMenu::getMenuForIndex (int, const juce::String
         {
             auto m = owner.commandItems ({ cmd::newSession, cmd::openSession, 0, cmd::saveSession, cmd::saveSessionAs });
             m.addSeparator();
+            m.addItem ("Report a Problem...", [&s = *owner.session] { problemreport::run (s); });
             m.addItem ("Export Logs...", [&s = *owner.session] { logexport::run (s); });   // a zip to send from anywhere
             return m;
         }
@@ -1730,7 +1917,30 @@ juce::PopupMenu MainComponent::AppMenu::getMenuForIndex (int, const juce::String
                                               cmd::consecutiveInMono, cmd::consecutiveInStereo, cmd::consecutiveOutMono, cmd::consecutiveOutStereo });
         case 2:  return owner.commandItems ({ cmd::addRack, cmd::addRacks, cmd::addBus, cmd::groupFolder, 0, cmd::routingOnOff, 0, cmd::biggerRacks, cmd::smallerRacks, 0, cmd::editGroupsWindow, cmd::editGroupsOn });
         case 3:  return owner.commandItems ({ cmd::nextScene, cmd::prevScene, 0, cmd::storeScene, cmd::addScene });
-        case 4:  return owner.commandItems ({ cmd::masterMute, cmd::automixOnOff, cmd::tapMaster, cmd::addTempo, 0, cmd::audioSettings, cmd::pluginManager });
+        case 4:
+        {
+            auto m = owner.commandItems ({ cmd::masterMute, cmd::automixOnOff, cmd::tapMaster, cmd::addTempo, 0, cmd::audioSettings, cmd::pluginManager });
+
+            if (owner.deviceGuard != nullptr && owner.deviceGuard->canStartNow())
+            {
+                m.addSeparator();
+                m.addItem ("Start Audio", [safe = juce::Component::SafePointer<MainComponent> (&owner)]
+                {
+                    if (safe != nullptr && safe->deviceGuard != nullptr) { safe->deviceGuard->startNow(); safe->appMenu.menuItemsChanged(); }
+                });
+            }
+
+            if (features::has (features::showMode))
+            {
+                m.addSeparator();
+                m.addItem ("Show Mode  (Cmd+Alt+B)", true, showmode::Controller::get().isActive(), [safe = juce::Component::SafePointer<MainComponent> (&owner)]
+                {
+                    if (safe != nullptr) safe->toggleShowMode();
+                });
+            }
+
+            return m;
+        }
         case 5:
         {
             auto m = owner.commandItems ({ cmd::liveView, cmd::rackWindow, cmd::secondScreen, 0, cmd::toggleLayout, cmd::toggleScenes, cmd::automixerWindow, cmd::tempoWindow, 0,
