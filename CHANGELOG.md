@@ -2,6 +2,10 @@
 
 Le versioni prima della 0.12.0 sono riassunte in `docs/STORIA-FUNZIONI.md`. Ogni versione ha la sua sezione `## versione — data`. L'app mostra queste note da sola dopo un aggiornamento (e dal menu StageRack → What's New...); `scripts/release.sh` usa la sezione della versione come note della release su GitHub.
 
+## 0.14.3-beta — 2026-12-18
+
+Versione di rifinitura sulla 0.14.2: più margine di CPU con alcuni plugin di analisi e pulizia del segnale a buffer piccoli (16-32 campioni), con più istanze in parallelo. Nessun cambio nel formato delle sessioni.
+
 ## 0.14.2-beta — 2026-12-18
 
 Versione di consolidamento: più stabilità dal vivo, strumenti di misura nell'app, un modo semplice per segnalare un problema e la repo ripulita per la pubblicazione. Chi ha la 0.14.1 si aggiorna da solo.
