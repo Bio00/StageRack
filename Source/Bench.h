@@ -21,6 +21,7 @@
 #include "BudgetTest.h"
 #include "RoutingTest.h"
 #include "MidiTest.h"
+#include "SpawnTest.h"
 #include <chrono>
 #include <thread>
 #include <mach/mach.h>
@@ -1284,6 +1285,7 @@ inline int runSelfTest()
     runBudgetSelfTest (check);
     runRoutingSelfTest (check);
     runMidiSelfTest (check);
+    runSpawnSelfTest (check);
     perf::runPerfSelfTest (check);
 
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILED") << std::endl;

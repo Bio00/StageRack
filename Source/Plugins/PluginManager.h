@@ -4,6 +4,7 @@
 #include <atomic>
 #include <deque>
 #include <map>
+#include "../Engine/SpawnedProcess.h"
 
 namespace stagerack
 {
@@ -112,7 +113,7 @@ private:
     class LatencyProbe;
     class HopProbe;
     struct ProbeResult { float ms = -2.0f; int hop = -2; bool crashedCreating = false; };
-    static std::unique_ptr<juce::ChildProcess> startProbeChild (const juce::PluginDescription&, const juce::File& in, const juce::File& out);
+    static std::unique_ptr<SpawnedProcess> startProbeChild (const juce::PluginDescription&, const juce::File& in, const juce::File& out);
     static ProbeResult readProbeResult (const juce::File& out);
     void setHop (const juce::PluginDescription&, int samples);
     void requestHopProbe (const juce::PluginDescription&, std::function<void()> then);

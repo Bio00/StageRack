@@ -38,7 +38,7 @@ public:
         const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
         juce::TemporaryFile out (".xml");
 
-        juce::ChildProcess child;
+        SpawnedProcess child;
         juce::StringArray args { exe.getFullPathName(), PluginManager::scanArgument,
                                  format.getName(), fileOrIdentifier,
                                  out.getFile().getFullPathName() };
@@ -392,7 +392,7 @@ public:
         struct Job
         {
             juce::PluginDescription desc;
-            std::unique_ptr<juce::ChildProcess> child;
+            std::unique_ptr<SpawnedProcess> child;
             std::unique_ptr<juce::TemporaryFile> in, out;
             juce::uint32 start = 0;
         };
@@ -457,7 +457,7 @@ private:
     juce::Array<juce::PluginDescription> pending;
 };
 
-std::unique_ptr<juce::ChildProcess> PluginManager::startProbeChild (const juce::PluginDescription& desc,
+std::unique_ptr<SpawnedProcess> PluginManager::startProbeChild (const juce::PluginDescription& desc,
                                                                     const juce::File& in, const juce::File& out)
 {
     desc.createXml()->writeTo (in);
@@ -470,7 +470,7 @@ std::unique_ptr<juce::ChildProcess> PluginManager::startProbeChild (const juce::
         args.insert (0, "/usr/bin/arch");
     }
 
-    auto child = std::make_unique<juce::ChildProcess>();
+    auto child = std::make_unique<SpawnedProcess>();
     return child->start (args, 0) ? std::move (child) : nullptr;
 }
 
@@ -527,7 +527,7 @@ public:
         struct Job
         {
             juce::PluginDescription desc;
-            std::unique_ptr<juce::ChildProcess> child;
+            std::unique_ptr<SpawnedProcess> child;
             std::unique_ptr<juce::TemporaryFile> in, out;
             juce::uint32 start = 0;
         };

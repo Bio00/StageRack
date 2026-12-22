@@ -1,4 +1,5 @@
 #include "Updater.h"
+#include "../Engine/SpawnedProcess.h"
 #include "../UI/ChangelogWindow.h"
 #include <unistd.h>
 #include <mutex>
@@ -248,9 +249,9 @@ juce::String download (const Release& rel, const juce::File& target,
 //==============================================================================
 static int run (const juce::StringArray& args, juce::String* output = nullptr, int timeoutMs = 120000)
 {
-    juce::ChildProcess p;
+    SpawnedProcess p;
 
-    if (! p.start (args, juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr))
+    if (! p.start (args, SpawnedProcess::wantStdOut | SpawnedProcess::wantStdErr))
         return -1;
 
     const auto text = p.readAllProcessOutput();

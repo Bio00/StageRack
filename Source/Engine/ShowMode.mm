@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
 #include "ShowMode.h"
+#include "SpawnedProcess.h"
 
 namespace stagerack::showmode
 {
@@ -35,9 +36,9 @@ void Options::save (juce::PropertiesFile& p) const
 //==============================================================================
 static juce::String runTool (const juce::StringArray& cmd, int timeoutMs = 4000)
 {
-    juce::ChildProcess p;
+    SpawnedProcess p;
 
-    if (! p.start (cmd, juce::ChildProcess::wantStdOut))
+    if (! p.start (cmd, SpawnedProcess::wantStdOut))
         return {};
 
     const auto out = p.readAllProcessOutput();
@@ -95,9 +96,9 @@ static AdminResult runAdmin (bool tm, bool mds, bool on)
 
     const auto script = "do shell script \"" + sh + "\" with administrator privileges with prompt \"StageRack Show mode needs your password to switch Time Machine and Spotlight "
                         + juce::String (on ? "back on." : "off for the show.") + "\"";
-    juce::ChildProcess p;
+    SpawnedProcess p;
 
-    if (! p.start ({ "/usr/bin/osascript", "-e", script }, juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr))
+    if (! p.start ({ "/usr/bin/osascript", "-e", script }, SpawnedProcess::wantStdOut | SpawnedProcess::wantStdErr))
     {
         r.error = "osascript did not start";
         return r;

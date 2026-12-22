@@ -1,4 +1,5 @@
 #include "PerfTest.h"
+#include "SpawnedProcess.h"
 #include <unistd.h>
 
 namespace stagerack::perf
@@ -10,7 +11,7 @@ juce::String findOtherAudioApp()
 {
     auto run = [] (const char* cols)
     {
-        juce::ChildProcess ps;
+        SpawnedProcess ps;
         return ps.start (juce::StringArray { "/bin/ps", "-axo", cols }) ? ps.readAllProcessOutput() : juce::String();
     };
 
@@ -205,7 +206,7 @@ struct PerfTestRunner::Child final : juce::Thread
 
     void run() override
     {
-        if (! proc.start (args, juce::ChildProcess::wantStdOut | juce::ChildProcess::wantStdErr))
+        if (! proc.start (args, SpawnedProcess::wantStdOut | SpawnedProcess::wantStdErr))
         {
             output = "could not start the benchmark process";
             exitCode = -1;
@@ -219,7 +220,7 @@ struct PerfTestRunner::Child final : juce::Thread
     }
 
     juce::StringArray args;
-    juce::ChildProcess proc;
+    SpawnedProcess proc;
     juce::String output;
     std::atomic<int> exitCode { 0 };
     std::atomic<bool> finished { false };
