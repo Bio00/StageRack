@@ -2,6 +2,15 @@
 
 Le versioni prima della 0.12.0 sono riassunte in `docs/STORIA-FUNZIONI.md`. Ogni versione ha la sua sezione `## versione — data`. L'app mostra queste note da sola dopo un aggiornamento (e dal menu StageRack → What's New...); `scripts/release.sh` usa la sezione della versione come note della release su GitHub.
 
+## 0.14.5-beta — 2026-12-22
+
+- **Tasto SHOW nella barra in alto** per accendere e spegnere Show mode (al posto di LIGHT/DARK; il tema resta in SETTINGS → Appearance). Spegnerlo dalla barra chiede conferma.
+- **Password una volta sola** (facoltativo, SETTINGS → Show mode): un permesso limitato ai quattro comandi di Time Machine e Spotlight, che si può togliere quando vuoi.
+- **Touch ID** (facoltativo) per accendere e spegnere Show mode.
+- La domanda sul Wi-Fi può ricordare la risposta (**Remember my choice**), modificabile in SETTINGS → Show mode.
+- Corretto: spegnendo Show mode mentre stava ancora disattivando Time Machine, poteva restare un falso avviso «left off».
+- Pulsante per dare l'Accesso completo al disco, necessario a spegnere i backup automatici di Time Machine.
+
 ## 0.14.4-beta — 2026-12-22
 
 - **Show mode: niente più callback in ritardo ogni 30 secondi.** Il controllo periodico di Time Machine e Spotlight poteva fermare l'audio per diversi millisecondi. Ora i comandi vengono avviati senza duplicare la memoria dell'app; lo stesso vale per la misura di latenza dei plugin, la scansione e il controllo aggiornamenti.

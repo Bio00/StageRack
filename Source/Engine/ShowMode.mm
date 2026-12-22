@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <IOKit/pwr_mgt/IOPMLib.h>
+#import <LocalAuthentication/LocalAuthentication.h>
 #include "ShowMode.h"
 #include "SpawnedProcess.h"
 
@@ -18,6 +19,8 @@ Options Options::load (juce::PropertiesFile& p)
     o.useAdmin        = p.getBoolValue ("show_useAdmin", o.useAdmin);
     o.startWithApp    = p.getBoolValue ("show_startWithApp", o.startWithApp);
     o.reopenAudio     = p.getBoolValue ("show_reopenAudio", o.reopenAudio);
+    o.askTouchId      = p.getBoolValue ("show_askTouchId", o.askTouchId);
+    o.wifiChoice      = juce::jlimit (0, 2, p.getIntValue ("show_wifiChoice", o.wifiChoice));
     return o;
 }
 
@@ -31,6 +34,8 @@ void Options::save (juce::PropertiesFile& p) const
     p.setValue ("show_useAdmin", useAdmin);
     p.setValue ("show_startWithApp", startWithApp);
     p.setValue ("show_reopenAudio", reopenAudio);
+    p.setValue ("show_askTouchId", askTouchId);
+    p.setValue ("show_wifiChoice", wifiChoice);
 }
 
 //==============================================================================
@@ -77,8 +82,48 @@ static bool adminDry() { return juce::SystemStats::getEnvironmentVariable ("STAG
 struct AdminResult { bool asked = false;   // the dialog was answered (password accepted)
                      bool tmOk = true, mdsOk = true; juce::String error; };
 
-/** One password dialog, then each command reports its own exit code ("RC:<name>:<n>") so that a command
-    that fails (Full Disk Access, an unknown volume...) is not mistaken for a refused password. */
+static const char* const permissionFile = "/private/etc/sudoers.d/stagerack-showmode";
+
+/** Runs a fixed shell line as root after the macOS password dialog. False: not run (why is in `out`). */
+static bool runWithPassword (const juce::String& sh, const juce::String& prompt, juce::String& out)
+{
+    const auto script = "do shell script \"" + sh + "\" with administrator privileges with prompt \"" + prompt + "\"";
+    SpawnedProcess p;
+
+    if (! p.start ({ "/usr/bin/osascript", "-e", script }, SpawnedProcess::wantStdOut | SpawnedProcess::wantStdErr))
+    {
+        out = "osascript did not start";
+        return false;
+    }
+
+    out = p.readAllProcessOutput();
+    p.waitForProcessToFinish (120000);   // the dialog stays until the user answers
+
+    if (p.getExitCode() == 0)
+        return true;
+
+    out = out.contains ("-128") ? "dialog cancelled" : out.trim().upToFirstOccurrenceOf ("\n", false, false).substring (0, 120);
+    return false;
+}
+
+/** With the remembered permission: no dialog. False if sudo still wants a password (rule gone or not ours). */
+static bool runWithPermission (const juce::String& tool, const juce::StringArray& args, juce::String& out, int& code)
+{
+    juce::StringArray cmd { "/usr/bin/sudo", "-n", tool };
+    cmd.addArray (args);
+    SpawnedProcess p;
+
+    if (! p.start (cmd, SpawnedProcess::wantStdOut | SpawnedProcess::wantStdErr))
+        return false;
+
+    out = p.readAllProcessOutput();
+    p.waitForProcessToFinish (20000);
+    code = (int) p.getExitCode();
+    return ! out.startsWith ("sudo:");
+}
+
+/** Each command reports its own exit code ("RC:<name>:<n>") so that a command that fails (Full Disk
+    Access, an unknown volume...) is not mistaken for a refused password. */
 static AdminResult runAdmin (bool tm, bool mds, bool on)
 {
     AdminResult r;
@@ -94,22 +139,32 @@ static AdminResult runAdmin (bool tm, bool mds, bool on)
         return r;
     }
 
-    const auto script = "do shell script \"" + sh + "\" with administrator privileges with prompt \"StageRack Show mode needs your password to switch Time Machine and Spotlight "
-                        + juce::String (on ? "back on." : "off for the show.") + "\"";
-    SpawnedProcess p;
+    juce::String out;
+    bool done = false;
 
-    if (! p.start ({ "/usr/bin/osascript", "-e", script }, SpawnedProcess::wantStdOut | SpawnedProcess::wantStdErr))
+    if (Controller::permissionInstalled())
     {
-        r.error = "osascript did not start";
-        return r;
+        done = true;
+        juce::String text;
+        int code = 0;
+
+        if (tm)
+        {
+            done = runWithPermission ("/usr/bin/tmutil", { on ? "enable" : "disable" }, text, code);
+            out << text << "\nRC:tm:" << code << "\n";
+        }
+
+        if (done && mds)
+        {
+            done = runWithPermission ("/usr/bin/mdutil", { "-a", "-i", on ? "on" : "off" }, text, code);
+            out << text << "\nRC:mds:" << code << "\n";
+        }
     }
 
-    const auto out = p.readAllProcessOutput();
-    p.waitForProcessToFinish (120000);   // the dialog stays until the user answers
-
-    if (p.getExitCode() != 0)
+    if (! done && ! runWithPassword (sh, "StageRack Show mode needs your password to switch Time Machine and Spotlight "
+                                             + juce::String (on ? "back on." : "off for the show."), out))
     {
-        r.error = out.contains ("-128") ? "dialog cancelled" : out.trim().upToFirstOccurrenceOf ("\n", false, false).substring (0, 120);
+        r.error = out;
         return r;
     }
 
@@ -117,11 +172,74 @@ static AdminResult runAdmin (bool tm, bool mds, bool on)
     r.tmOk  = ! tm  || out.contains ("RC:tm:0");
     r.mdsOk = ! mds || out.contains ("RC:mds:0");
 
-    for (auto& l : juce::StringArray::fromLines (out))
-        if (! l.startsWith ("RC:") && l.trim().isNotEmpty() && r.error.isEmpty())
-            r.error = l.trim().substring (0, 140);   // the first message the tool printed
+    if (! (r.tmOk && r.mdsOk))
+        for (auto& l : juce::StringArray::fromLines (out))
+            if (! l.startsWith ("RC:") && l.trim().isNotEmpty() && r.error.isEmpty())
+                r.error = l.trim().substring (0, 140);   // the first message the tool printed
 
     return r;
+}
+
+bool Controller::permissionInstalled()
+{
+    return juce::File (permissionFile).existsAsFile();
+}
+
+juce::String Controller::permissionRule (const juce::String& user)
+{
+    if (user.isEmpty() || user.startsWithChar ('-')
+         || ! user.containsOnly ("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-"))
+        return {};
+
+    return user + " ALL=(root) NOPASSWD: /usr/bin/tmutil disable, /usr/bin/tmutil enable, "
+                  "/usr/bin/mdutil -a -i off, /usr/bin/mdutil -a -i on";
+}
+
+juce::String Controller::setPermission (bool install)
+{
+    juce::String sh;
+
+    if (install)
+    {
+        const auto rule = permissionRule (juce::SystemStats::getLogonName());
+
+        if (rule.isEmpty())
+            return "this user name cannot be written in a sudo rule";
+
+        // checked with visudo before it gets in place: a broken file there would break sudo for the whole Mac
+        sh = "grep -Eq '^[#@]includedir +(/private)?/etc/sudoers.d' /etc/sudoers || { echo sudoers.d is not read on this Mac >&2; exit 3; }; "
+             "t=$(mktemp /private/tmp/stagerack.XXXXXX) || exit 4; echo '" + rule + "' > $t; "
+             "/usr/sbin/visudo -cf $t >/dev/null && /bin/mkdir -p /private/etc/sudoers.d && /usr/bin/install -o root -g wheel -m 0440 $t "
+             + juce::String (permissionFile) + "; r=$?; /bin/rm -f $t; exit $r";
+    }
+    else
+        sh = "/bin/rm -f " + juce::String (permissionFile);
+
+    if (adminDry())
+    {
+        juce::Logger::writeToLog ("[show admin dry] " + sh);
+        return {};
+    }
+
+    juce::String out;
+    const bool ran = runWithPassword (sh, install ? "StageRack asks once, to switch Time Machine and Spotlight in Show mode without a password from now on."
+                                                  : "StageRack removes its permission to switch Time Machine and Spotlight without a password.", out);
+    return ran ? juce::String() : out;
+}
+
+void Controller::confirmUser (const juce::String& reason, std::function<void (bool)> then)
+{
+    LAContext* context = [[LAContext alloc] init];   // released in the reply (no ARC here)
+
+    [context evaluatePolicy: LAPolicyDeviceOwnerAuthentication
+            localizedReason: [NSString stringWithUTF8String: reason.toRawUTF8()]
+                      reply: ^(BOOL ok, NSError*)
+                             {
+                                 const bool accepted = ok;
+                                 auto done = then;
+                                 juce::MessageManager::callAsync ([done, accepted] { done (accepted); });
+                                 [context release];
+                             }];
 }
 
 static bool timeMachineAuto()
@@ -136,6 +254,11 @@ static bool spotlightOn()
 
 void Controller::adminStart()
 {
+    const juce::ScopedLock admin (adminLock);
+
+    if (! active.load())
+        return;   // switched off before this thread got here: nothing to switch off
+
     const auto flag = dataDir.getChildFile ("show-admin.flag");
     const bool tm = timeMachineAuto(), mds = spotlightOn();
     juce::String line;
@@ -179,6 +302,7 @@ void Controller::adminStart()
 
 void Controller::adminRestore()
 {
+    const juce::ScopedLock admin (adminLock);   // waits for a switch-off still running, then undoes it
     const auto flag = dataDir.getChildFile ("show-admin.flag");
 
     if (! flag.existsAsFile())
@@ -224,7 +348,8 @@ void Controller::restoreLeftovers (const juce::File& dir)
 
 void Controller::openSettingsPage (const juce::String& which)
 {
-    const char* url = which == "bluetooth" ? "x-apple.systempreferences:com.apple.BluetoothSettings"
+    const char* url = which == "disk"      ? "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
+                    : which == "bluetooth" ? "x-apple.systempreferences:com.apple.BluetoothSettings"
                     : which == "focus"     ? "x-apple.systempreferences:com.apple.Focus-Settings.extension"
                     : which == "spotlight" ? "x-apple.systempreferences:com.apple.Spotlight-Settings.extension"
                                            : "x-apple.systempreferences:com.apple.wifi-settings-extension";
@@ -273,7 +398,7 @@ void Controller::activate (const Options& o, bool wifiConfirmed, const juce::Fil
 
     if (o.stopTimeMachine)   l.add ("Time Machine: a running backup is stopped (checked every 30 s)");
     if (o.watchSpotlight)    l.add ("Spotlight: watching for indexing" + juce::String (o.useAdmin ? "" : " (cannot be stopped without admin rights)"));
-    if (o.useAdmin)          l.add ("Administrator rights: waiting for the password...");
+    if (o.useAdmin)          l.add ("Administrator rights: waiting for macOS...");
 
     if (resumed && dataDir.getChildFile ("show-wifi-off.flag").existsAsFile())
     {

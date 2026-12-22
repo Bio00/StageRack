@@ -186,6 +186,7 @@ MainComponent::MainComponent()
         return true;
     });
     topBar->onToggleTheme = [this] { toggleLightTheme(); };
+    topBar->onShowMode = [this] { showModeFromTopBar(); };
     topBar->deviceStatus = [this] { return deviceGuard != nullptr ? deviceGuard->getStatus() : juce::String(); };
     topBar->onDeviceClicked = [this] { openSettings (0); };   // the device info: audio device settings
     topBar->onLiveClicked = [this] { setLiveMode (! liveModeOn); };
@@ -343,7 +344,7 @@ void MainComponent::startOps()
 
     const auto show = showmode::Options::load (settings);
     if (features::has (features::showMode) && (show.startWithApp || resumeShow))
-        showmode::Controller::get().activate (show, false, dataDir, resumeShow);   // never turns Wi-Fi off by itself
+        showmode::Controller::get().activate (show, show.wifiOff && show.wifiChoice == 1, dataDir, resumeShow);   // Wi-Fi off only if that answer was remembered
 }
 
 void MainComponent::applyOpsSettings()
@@ -364,7 +365,63 @@ void MainComponent::toggleShowMode()
     if (! features::has (features::showMode))
         return;
 
-    if (c.isActive())
+    const bool on = ! c.isActive();
+
+    if (! showmode::Options::load (pluginManager.getSettings()).askTouchId)
+    {
+        switchShowMode (on);
+        return;
+    }
+
+    if (showModeConfirming)
+        return;
+
+    showModeConfirming = true;
+    showmode::Controller::confirmUser (on ? "switch Show mode on" : "switch Show mode off",
+                                       [safe = juce::Component::SafePointer<MainComponent> (this), on] (bool ok)
+    {
+        if (safe == nullptr)
+            return;
+
+        safe->showModeConfirming = false;
+
+        if (ok && showmode::Controller::get().isActive() != on)
+            safe->switchShowMode (on);
+    });
+}
+
+void MainComponent::showModeFromTopBar()
+{
+    // one tap in the middle of a show must not bring back Wi-Fi and Spotlight: ending it asks (Touch ID does that already)
+    if (! showmode::Controller::get().isActive() || showmode::Options::load (pluginManager.getSettings()).askTouchId)
+    {
+        toggleShowMode();
+        return;
+    }
+
+    auto options = juce::MessageBoxOptions()
+        .withIconType (juce::MessageBoxIconType::QuestionIcon)
+        .withTitle ("End Show mode?")
+        .withMessage ("Sleep, Time Machine, Spotlight and Wi-Fi go back to normal.")
+        .withButton ("End Show mode", 1)
+        .withButton ("Cancel", 0)
+        .withAssociatedComponent (this);
+    juce::AlertWindow::showAsync (options, juce::ModalCallbackFunction::create (
+        [safe = juce::Component::SafePointer<MainComponent> (this)] (int result)
+        {
+            if (result == 1 && safe != nullptr && showmode::Controller::get().isActive())
+                safe->toggleShowMode();
+        }));
+}
+
+void MainComponent::switchShowMode (bool on)
+{
+    auto& c = showmode::Controller::get();
+
+    if (! features::has (features::showMode))
+        return;
+
+    if (! on)
     {
         c.deactivate();
         appMenu.menuItemsChanged();
@@ -378,22 +435,34 @@ void MainComponent::toggleShowMode()
         if (safe != nullptr) safe->appMenu.menuItemsChanged();
     };
 
-    if (o.wifiOff && showmode::Controller::wifiDevice().isNotEmpty())
+    if (o.wifiOff && o.wifiChoice == 0 && showmode::Controller::wifiDevice().isNotEmpty())
     {
-        auto options = juce::MessageBoxOptions()
-            .withIconType (juce::MessageBoxIconType::QuestionIcon)
-            .withTitle ("Show mode: turn Wi-Fi off?")
-            .withMessage ("Wi-Fi is switched off while Show mode lasts and back on when it ends (or at the next launch if StageRack closes before).\n\n"
-                          "Wired networks (Dante, Ethernet) are not affected.")
-            .withButton ("Turn Wi-Fi off", 1)
-            .withButton ("Keep Wi-Fi on", 2)
-            .withButton ("Cancel", 0)
-            .withAssociatedComponent (this);
-        juce::AlertWindow::showAsync (options, juce::ModalCallbackFunction::create ([go] (int result) { if (result != 0) go (result == 1); }));
+        auto* window = new juce::AlertWindow ("Show mode: turn Wi-Fi off?",
+                                              "Wi-Fi is switched off while Show mode lasts and back on when it ends (or at the next launch if StageRack closes before).\n\n"
+                                              "Wired networks (Dante, Ethernet) are not affected.",
+                                              juce::MessageBoxIconType::QuestionIcon, this);
+        auto remember = std::make_shared<juce::ToggleButton> ("Remember my choice");
+        remember->setSize (260, 24);
+        remember->setName ({});   // AlertWindow would draw the name as a second label
+        window->addCustomComponent (remember.get());
+        window->addButton ("Turn Wi-Fi off", 1);
+        window->addButton ("Keep Wi-Fi on", 2);
+        window->addButton ("Cancel", 0, juce::KeyPress (juce::KeyPress::escapeKey));
+        window->enterModalState (true, juce::ModalCallbackFunction::create (
+            [safe = juce::Component::SafePointer<MainComponent> (this), go, remember] (int result)
+            {
+                if (result == 0)
+                    return;
+
+                if (safe != nullptr && remember->getToggleState())
+                    safe->pluginManager.getSettings().setValue ("show_wifiChoice", result);   // SETTINGS > Show mode changes it back
+
+                go (result == 1);
+            }), true);
         return;
     }
 
-    go (false);
+    go (o.wifiOff && o.wifiChoice == 1);
 }
 
 void MainComponent::featuresChanged()

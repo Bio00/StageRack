@@ -769,6 +769,13 @@ public:
                 engine.budget.reset();   // the buffer advice would hide the counters
             }
 
+            if (args.contains ("--show-on"))   // the SHOW button lit: a Show mode that takes nothing
+            {
+                showmode::Options none;
+                none.preventSleep = none.keepDisplayOn = none.stopTimeMachine = none.watchSpotlight = false;
+                showmode::Controller::get().activate (none, false, dir);
+            }
+
             for (bool light : { false, true })
             {
                 theme::setLight (light);

@@ -2,6 +2,7 @@
 #include "../Plugins/PluginManager.h"
 #include "../Engine/SystemHealth.h"
 #include "TopBar.h"
+#include "../Engine/ShowMode.h"
 #include "../Engine/MidiControl.h"
 #include "../Engine/CoreAudioProbe.h"
 #include "Theme.h"
@@ -133,6 +134,11 @@ TopBar::TopBar (Session& s) : session (s)
     layoutButton.setTooltip ("Switch racks between horizontal rows and vertical strips");
     themeButton.onClick    = [this] { if (onToggleTheme) onToggleTheme(); };
     themeButton.setTooltip ("Light / dark theme");
+    showButton.onClick     = [this] { if (onShowMode) onShowMode(); };
+    showButton.setTooltip ("Show mode on / off: no sleep, Time Machine, Spotlight, Wi-Fi (SETTINGS > Show mode). Cmd+Alt+B");
+    showButton.setColour (juce::TextButton::buttonOnColourId, theme::amber);
+    showButton.setColour (juce::TextButton::textColourOnId, juce::Colours::black);
+    addChildComponent (showButton);
     newButton.setTooltip ("New session (Cmd+N)");
     openButton.setTooltip ("Open a session (Cmd+O)");
     saveButton.setTooltip ("Save the session (Cmd+S)");
@@ -188,6 +194,11 @@ void TopBar::lookAndFeelChanged()
     themeButton.setButtonText (theme::light ? "DARK" : "LIGHT");
 }
 
+void TopBar::syncShowButton()
+{
+    showButton.setToggleState (showmode::Controller::get().isActive(), juce::dontSendNotification);
+}
+
 void TopBar::setVerticalLayout (bool v)
 {
     layoutButton.setButtonText (v ? "HORIZONTAL" : "VERTICAL");
@@ -197,6 +208,7 @@ void TopBar::refresh()
 {
     storeButton.setColour (juce::TextButton::buttonColourId, theme::accent.withAlpha (0.25f));
     themeButton.setButtonText (theme::light ? "DARK" : "LIGHT");
+    syncShowButton();
     repaint();
 }
 
@@ -397,6 +409,7 @@ void TopBar::mouseMove (const juce::MouseEvent& e)
 
 void TopBar::updateMeters()
 {
+    syncShowButton();   // menu, keys, settings, start-up: whoever switched it (repaints only on a change)
     auto& engine = session.getEngine();
     const auto& pool = engine.getPool();
     const auto budgetMs = 1000.0 * engine.getBlockSize() / juce::jmax (1.0, engine.getSampleRate());
@@ -746,7 +759,7 @@ juce::String TopBar::itemName (int i)
 {
     static const char* n[numItems] = { "Session (name, New / Open / Save)", "Snapshots", "Mute all", "Automixer (on / meters)",
                                        "Edit groups", "Tempo window", "MIDI (map / window)", "Tap tempos",
-                                       "DSP load and dropouts", "Audio device", "Plugins / Settings", "Rack view", "Layout / theme",
+                                       "DSP load and dropouts", "Audio device", "Plugins / Settings", "Rack view", "Layout / Show mode",
                                        "Live mode (Rack window)" };
     return n[juce::jlimit (0, numItems - 1, i)];
 }
@@ -899,7 +912,8 @@ std::vector<juce::Component*> TopBar::componentsOf (int item)
         case itPluginsSettings: return { &pluginsButton, &settingsButton };
         case itView:            return { &viewButton };
         case itLive:            return { &liveButton };
-        case itLayoutTheme:     return { &layoutButton, &themeButton };
+        case itLayoutTheme:     // Show mode takes the place of the theme button (which stays in SETTINGS > Appearance)
+            return { &layoutButton, features::has (features::showMode) ? &showButton : &themeButton };
         default:                return {};
     }
 }
@@ -913,6 +927,9 @@ void TopBar::resized()
 
     logoArea = sceneArea = cpuArea = deviceArea = {};
     for (auto& a : itemArea) a = {};
+
+    themeButton.setVisible (false);   // one of the two comes back below, with its block
+    showButton.setVisible (false);
 
     for (int i = 0; i < numItems; ++i)
         if (! isItemShown (i))
@@ -1147,7 +1164,10 @@ void TopBar::resized()
                 case itPluginsSettings: stacked (ia, pluginsButton, settingsButton); break;
                 case itView:            viewButton.setBounds (ia.reduced (0, 6)); break;
                 case itLive:            liveButton.setBounds (ia.reduced (0, 6)); break;
-                case itLayoutTheme:     stacked (ia, layoutButton, themeButton); break;
+                case itLayoutTheme:
+                    syncShowButton();
+                    stacked (ia, layoutButton, features::has (features::showMode) ? showButton : themeButton);
+                    break;
                 default: break;
             }
         }

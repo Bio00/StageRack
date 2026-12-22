@@ -37,8 +37,10 @@ struct Options
     bool stopTimeMachine = true;
     bool watchSpotlight  = true;
     bool wifiOff         = false;
+    int  wifiChoice      = 0;       // the Wi-Fi question: 0 = ask every time, 1 = turn it off, 2 = keep it on
     bool useAdmin        = false;   // ask for the Mac password: Time Machine and Spotlight really off during Show mode
     bool startWithApp    = false;   // Show mode on at every launch (never turns Wi-Fi off by itself)
+    bool askTouchId      = false;   // Touch ID (or the password) before Show mode is switched on or off
     bool reopenAudio     = true;    // reopen the interface when it reconnects (always applies, Show mode or not)
 
     static Options load (juce::PropertiesFile&);
@@ -69,7 +71,23 @@ public:
     /** Things worth a look right now ("Time Machine backup running", "Spotlight indexing busy"). */
     juce::StringArray warnings() const;
 
-    /** Opens the System Settings page: "bluetooth", "focus", "spotlight", "wifi". */
+    //==============================================================================
+    // "Don't ask for the password every time": a sudoers rule that lets this user run exactly the four
+    // commands of the administrator option without a password. Installed and removed only on request,
+    // with one macOS password dialog; it does not depend on the app's signature, so updates keep it.
+
+    static bool permissionInstalled();
+
+    /** The rule for this user; empty if the name has characters a sudoers file should not get. */
+    static juce::String permissionRule (const juce::String& user);
+
+    /** Blocks until the password dialog is answered (not on the message thread). Empty = done, else why not. */
+    static juce::String setPermission (bool install);
+
+    /** Touch ID, or the Mac password where there is none. The answer comes on the message thread. */
+    static void confirmUser (const juce::String& reason, std::function<void (bool)>);
+
+    /** Opens the System Settings page: "bluetooth", "focus", "spotlight", "wifi", "disk" (Full Disk Access). */
     static void openSettingsPage (const juce::String& which);
 
     /** Wi-Fi interface name (en0...), empty if the Mac has none. */
@@ -83,6 +101,7 @@ private:
     void adminRestore();    // controller thread (or caller when ending): gives them back
     std::atomic<bool> adminPending { false };
     juce::String adminLine;
+    juce::CriticalSection adminLock;   // switching off and giving back never overlap
 
     std::atomic<bool> active { false };
     Options options;

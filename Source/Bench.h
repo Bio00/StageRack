@@ -22,6 +22,7 @@
 #include "RoutingTest.h"
 #include "MidiTest.h"
 #include "SpawnTest.h"
+#include "ShowModeTest.h"
 #include <chrono>
 #include <thread>
 #include <mach/mach.h>
@@ -1286,6 +1287,7 @@ inline int runSelfTest()
     runRoutingSelfTest (check);
     runMidiSelfTest (check);
     runSpawnSelfTest (check);
+    runShowModeSelfTest (check);
     perf::runPerfSelfTest (check);
 
     std::cout << (failures == 0 ? "ALL PASSED" : juce::String (failures) + " FAILED") << std::endl;

@@ -148,6 +148,9 @@ private:
     void openSettings (int page = -1);   // page: 0 audio device ... (-1 = the last one shown)
     void featuresChanged();
     void toggleShowMode();   // Audio > Show Mode (ShowMode.h)
+    void switchShowMode (bool on);   // after Touch ID, if asked
+    void showModeFromTopBar();
+    bool showModeConfirming = false;
     void applyOpsSettings(); // crash guardian + Show mode options in force (OpsSettings.cpp)
     void sendStyleChanged();
     void repaintEverything();   // every component, also the cached rack images

@@ -205,13 +205,26 @@ ShowModePanel::ShowModePanel (juce::PropertiesFile& p) : props (p)
     addToggle (*this, timeMachine, "Stop Time Machine backups", o.stopTimeMachine);
     addNote (*this, tmNote, "macOS cannot switch Time Machine off without admin rights: a backup that starts is stopped within 30 seconds.");
     addToggle (*this, spotlight, "Warn when Spotlight is indexing", o.watchSpotlight);
-    addNote (*this, spotNote, "Indexing cannot be paused without admin rights (mdutil needs root): the warning appears here while it uses a lot of CPU.");
+    addNote (*this, spotNote, "To switch indexing off during the show, turn on administrator rights below. Without them it is only watched: the warning appears here while it uses a lot of CPU.");
     addToggle (*this, admin, "Use administrator rights (asks the Mac password)", o.useAdmin,
-               "At the start of Show mode: Time Machine automatic backups and Spotlight indexing are really switched off. At the end they come back (second password).");
-    addNote (*this, adminNote, "If you cancel a password dialog nothing breaks: they stay as they are, or come back at the end of the next Show mode. Needs an administrator account.");
+               "At the start of Show mode: Time Machine automatic backups and Spotlight indexing are really switched off. At the end they come back.");
+    addNote (*this, adminNote, "If you cancel a password dialog nothing breaks: they stay as they are, or come back at the end of the next Show mode. Needs an administrator account. "
+                               "Time Machine also needs Full Disk Access for StageRack (to be given again after an update).");
+    addAndMakeVisible (diskAccess);
+    addAndMakeVisible (permission);
+    addNote (*this, permissionNote, {});
+    addToggle (*this, askTouchId, "Ask for Touch ID to switch Show mode on or off", o.askTouchId);
+    addNote (*this, touchNote, "A check that it is you (Touch ID, or the Mac password where there is none). It does not replace the administrator password: the button above does.");
     addToggle (*this, wifi, "Turn Wi-Fi off (asks first)", o.wifiOff,
                "Dante and the stage network are wired: Wi-Fi only adds interference and background traffic.");
-    addNote (*this, wifiNote, "StageRack asks every time Show mode starts, and turns Wi-Fi back on when it ends (or at the next launch if the app died meanwhile).");
+    addNote (*this, wifiNote, "Wi-Fi comes back on when Show mode ends (or at the next launch if the app died meanwhile).");
+    wifiChoiceLabel.setText ("When Show mode starts:", juce::dontSendNotification);
+    wifiChoiceLabel.setFont (theme::font (13.0f));
+    addAndMakeVisible (wifiChoiceLabel);
+    wifiChoice.addItemList ({ "Ask me", "Turn Wi-Fi off", "Keep Wi-Fi on" }, 1);
+    wifiChoice.setSelectedId (o.wifiChoice + 1, juce::dontSendNotification);
+    wifiChoice.onChange = [this] { changed(); };
+    addAndMakeVisible (wifiChoice);
     addToggle (*this, startWithApp, "Start Show mode every time StageRack opens", o.startWithApp);
     addToggle (*this, reopenAudio, "Reopen the audio interface by itself when it comes back", o.reopenAudio,
                "Dante restarted, USB cable replugged: with this on the audio resumes without a click. Applies with Show mode off too.");
@@ -222,9 +235,30 @@ ShowModePanel::ShowModePanel (juce::PropertiesFile& p) : props (p)
     for (auto* b : { &bluetooth, &focus, &spotlightSettings })
         addAndMakeVisible (*b);
 
-    for (auto* t : { &preventSleep, &keepDisplay, &timeMachine, &spotlight, &admin, &wifi, &startWithApp, &reopenAudio })
+    for (auto* t : { &preventSleep, &keepDisplay, &timeMachine, &spotlight, &admin, &askTouchId, &wifi, &startWithApp, &reopenAudio })
         t->onClick = [this] { changed(); };
 
+    diskAccess.onClick = [] { showmode::Controller::openSettingsPage ("disk"); };
+    permission.onClick = [this]
+    {
+        permissionBusy = true;
+        permissionError = {};
+        refreshPermission();
+        const bool install = ! showmode::Controller::permissionInstalled();
+        juce::Thread::launch ([safe = juce::Component::SafePointer<ShowModePanel> (this), install]
+        {
+            const auto error = showmode::Controller::setPermission (install);   // the password dialog
+            juce::MessageManager::callAsync ([safe, error]
+            {
+                if (safe == nullptr)
+                    return;
+                safe->permissionBusy = false;
+                safe->permissionError = error;
+                safe->refreshPermission();
+            });
+        });
+    };
+    refreshPermission();
     toggle.onClick = [] { if (OpsHooks::get().toggleShowMode) OpsHooks::get().toggleShowMode(); };
     bluetooth.onClick = [] { showmode::Controller::openSettingsPage ("bluetooth"); };
     focus.onClick = [] { showmode::Controller::openSettingsPage ("focus"); };
@@ -242,12 +276,36 @@ void ShowModePanel::changed()
     o.watchSpotlight = spotlight.getToggleState();
     o.wifiOff = wifi.getToggleState();
     o.useAdmin = admin.getToggleState();
+    o.askTouchId = askTouchId.getToggleState();
+    o.wifiChoice = juce::jmax (0, wifiChoice.getSelectedId() - 1);
     o.startWithApp = startWithApp.getToggleState();
     o.reopenAudio = reopenAudio.getToggleState();
     o.save (props);
 
     if (OpsHooks::get().settingsChanged)
         OpsHooks::get().settingsChanged();
+}
+
+void ShowModePanel::refreshPermission()
+{
+    const bool installed = showmode::Controller::permissionInstalled();
+    permission.setEnabled (! permissionBusy);
+    permission.setButtonText (installed ? "Ask for the password again..." : "Don't ask for the password again...");
+
+    juce::String s = installed
+        ? "Remembered: Show mode switches Time Machine and Spotlight without asking. To undo, press the button (one password)."
+        : "One password now, then never again: macOS gets a rule that lets your user run these four commands only "
+          "(tmutil enable / disable, mdutil -a -i on / off). Any program running as you can then use them too.";
+
+    if (permissionError.isNotEmpty())
+        s << "\nNot changed: " << permissionError;
+
+    if (s != permissionNote.getText())
+    {
+        permissionNote.setText (s, juce::dontSendNotification);
+        if (getWidth() > 0) layoutFor (getWidth());
+        if (auto* p = getParentComponent()) p->childBoundsChanged (this);
+    }
 }
 
 void ShowModePanel::visibilityChanged()
@@ -257,6 +315,9 @@ void ShowModePanel::visibilityChanged()
 
 void ShowModePanel::timerCallback()
 {
+    if (! wifiChoice.isPopupActive())
+        wifiChoice.setSelectedId (showmode::Options::load (props).wifiChoice + 1, juce::dontSendNotification);
+
     auto& c = showmode::Controller::get();
     juce::String s;
 
@@ -285,7 +346,7 @@ void ShowModePanel::lookAndFeelChanged()
 {
     title.setColour (juce::Label::textColourId, theme::accent);
     manualTitle.setColour (juce::Label::textColourId, theme::accent);
-    for (auto* l : { &note, &sleepNote, &tmNote, &spotNote, &adminNote, &wifiNote, &reopenNote, &manualNote })
+    for (auto* l : { &note, &sleepNote, &tmNote, &spotNote, &adminNote, &permissionNote, &touchNote, &wifiNote, &reopenNote, &manualNote })
         l->setColour (juce::Label::textColourId, theme::textDim);
 }
 
@@ -317,7 +378,16 @@ int ShowModePanel::layoutFor (int w)
     spotNote.setBounds (text (spotNote, 26));
     admin.setBounds (row (26));
     adminNote.setBounds (text (adminNote, 26));
+    auto buttons = row (28).withTrimmedLeft (26);
+    permission.setBounds (buttons.removeFromLeft (290)); buttons.removeFromLeft (8);
+    diskAccess.setBounds (buttons.removeFromLeft (180));
+    permissionNote.setBounds (text (permissionNote, 26));
+    askTouchId.setBounds (row (26));
+    touchNote.setBounds (text (touchNote, 26));
     wifi.setBounds (row (26));
+    auto choice = row (26).withTrimmedLeft (26);
+    wifiChoiceLabel.setBounds (choice.removeFromLeft (170));
+    wifiChoice.setBounds (choice.removeFromLeft (170));
     wifiNote.setBounds (text (wifiNote, 26));
     startWithApp.setBounds (row (26));
     y += 6;

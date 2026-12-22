@@ -53,7 +53,13 @@ private:
 
     juce::PropertiesFile& props;
     juce::Label title, note, status, manualTitle, manualNote;
-    juce::ToggleButton preventSleep, keepDisplay, timeMachine, spotlight, admin, wifi, startWithApp, reopenAudio;
+    juce::ToggleButton preventSleep, keepDisplay, timeMachine, spotlight, admin, askTouchId, wifi, startWithApp, reopenAudio;
+    juce::TextButton permission { "Don't ask for the password again..." }, diskAccess { "Full Disk Access settings" };
+    juce::Label permissionNote, touchNote, wifiChoiceLabel;
+    juce::ComboBox wifiChoice;
+    bool permissionBusy = false;
+    juce::String permissionError;
+    void refreshPermission();
     juce::Label sleepNote, tmNote, spotNote, adminNote, wifiNote, reopenNote;
     juce::TextButton toggle { "START SHOW MODE" }, bluetooth { "Bluetooth settings" }, focus { "Notifications / Focus" }, spotlightSettings { "Spotlight settings" };
     juce::String shownStatus;

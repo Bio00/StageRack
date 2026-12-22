@@ -25,7 +25,7 @@ public:
 
     /** Device problem to show instead of the device info ("Waiting for Dante..."), empty if none. */
     std::function<juce::String()> deviceStatus;
-    std::function<void()> onNew, onOpen, onSave, onPlugins, onSettings, onToggleLayout, onAutomixView, onToggleTheme, onTempoView, onGroupsView;
+    std::function<void()> onNew, onOpen, onSave, onPlugins, onSettings, onToggleLayout, onAutomixView, onToggleTheme, onTempoView, onGroupsView, onShowMode;
     void setVerticalLayout (bool);
 
     void refresh();
@@ -86,7 +86,8 @@ private:
     juce::TextButton prevButton { juce::String::charToString (0x25C0) }, nextButton { juce::String::charToString (0x25B6) };
     juce::TextButton storeButton { "STORE" };
     juce::TextButton newButton { "NEW" }, openButton { "OPEN" }, saveButton { "SAVE" };
-    juce::TextButton pluginsButton { "PLUGINS" }, settingsButton { "SETTINGS" }, layoutButton { "VERTICAL" }, themeButton { "LIGHT" };
+    juce::TextButton pluginsButton { "PLUGINS" }, settingsButton { "SETTINGS" }, layoutButton { "VERTICAL" }, themeButton { "LIGHT" }, showButton { "SHOW" };
+    void syncShowButton();
     juce::TextButton automixButton { "AUTOMIX" }, automixViewButton { "AM METERS" };
     juce::TextButton masterMuteButton { "MUTE ALL" };
     juce::TextButton viewButton { "VIEW" }, liveButton { "LIVE" };
